@@ -23,7 +23,7 @@ LLM.
   40 × t, then 20 × 2t. Such multimodal distributions are the signature of a fixed pool. (→ `00-theory.md`
   "Percentiles and the tail")
 - **`async def` + an async client** — while waiting for the LLM the coroutine hands the loop back and holds
-  no thread. You then set the concurrency limit deliberately (the slot semaphore), not by accident (40).
+  no thread. The accidental limit of 40 disappears — a deliberate one (the slots) has to replace it (ex. 12).
 
 ## Steps
 1. State after ex. 4, application on 8060.
@@ -48,7 +48,9 @@ LLM.
    2.14–2.18 s and ~4.3 s (the first one right after startup: 2.85 / 5.01 s).
 5. Open **`app/templates.py`** (`TODO ex. 05`). Change the handler to `async def` and the call to the
    application's async client: `await client.complete(LLMJob(...))` from `app/llm/client.py`.
-   Rendering the template is fast (microseconds of CPU) — it can stay in the loop.
+   Rendering the template is fast (microseconds of CPU) — it can stay in the loop. Note what this version does **not**
+   have: the letter still bypasses the slot semaphore, so nothing limits its concurrency now. You will close this side door
+   in ex. 12.
 6. Restart and repeat step 3. In my run: one wave, 60 × 2.14–2.28 s (p99 2.28 s; before: 2.2 / 4.35 s).
 7. `python check.py ex05`
 

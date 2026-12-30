@@ -58,6 +58,9 @@ class, a queue limit, and a wait budget (a fast 503 with `Retry-After`).
 4. **Separate pools (F18).** In **`app/llm/limiter.py`** replace the single semaphore with a dictionary per
    class: short `SLOTS` (32), long `LLM_SLOTS_LONG` (16; from Little's law for the long class + the sum ≤
    the provider's capacity of 64). `semaphore(request_class)` returns the semaphore of the class.
+   The slot is not the only queue here: look at `pace()` from ex. 8. With one shared FIFO lock a long call waiting for
+   4000 output tokens stops a short one that needs 200 and could go right away — the same head-of-line blocking, one
+   level lower. Give each class its own lock.
 5. **(Recommended) Run C — separate pools only, ~10 min.** Restart, the command from step 3. Are the short
    requests healthy now? What happens to the long ones and their queue? (If you are short on time, skip
    it — the numbers are in the table.)
@@ -66,7 +69,18 @@ class, a queue limit, and a wait budget (a fast 503 with `Retry-After`).
      queue (short 64, long 8) — `raise Rejected("queue_full", retry_after=…)` (the application turns it
      into a 503 + `Retry-After`);
    - `max_wait(request_class)`: the wait budget for a slot — short 5 s, long 20 s (`limiter.slot` raises
-     `Rejected` once it is exceeded).
+     `Rejected` once it is exceeded). The budget has to cover the **whole** wait: for the semaphore and in `pace()`.
+     Otherwise a request with a free slot can wait for tokens for a minute, although you promised a fast 503. Use two
+     reasons (`slot_wait_timeout`, `limit_wait_timeout`): the first one says "too few slots", the second one "the
+     provider's limit is used up".
+   Before you look at the values: derive them. A short client gives up after 10 s and service takes 1–2 s; a long
+   client waits at most a minute before it wants to know where it stands. How long may each class wait, and how many
+   requests can the queue hold so that the last one still fits in that time (Little: queue = throughput × wait)? Compare
+   with 64 / 8 and 5 / 20 s — if yours differ, keep yours and explain why.
+   - **The side door.** Which LLM calls do not go through all this? `grep -rn "client.complete" app/*.py`. The letter from
+     ex. 5 calls the client directly: 100 letters at once reach the provider as 100 calls, with no slot, limit or
+     cancellation. In **`app/templates.py`** use `pipeline.execute(request, LLMJob(...))`, like the other endpoints. A protection
+     that one endpoint bypasses protects nobody: the provider's capacity is shared.
 7. **Run B (after the fix), ~6.5 min:** restart and the command from step 3.
 
    In my run (794 requests: 721 short, 73 long; `dropped_iterations` = 0 in all of them):
@@ -92,12 +106,15 @@ class, a queue limit, and a wait budget (a fast 503 with `Retry-After`).
    network, see the README). The preview confirms that the code works — only step 7 tells you about
    behavior under a multi-minute tail.
 9. `python check.py ex12` (30 long calls of 15 s each + 20 short ones: the short ones wait < 1 s, the
-   excess long calls get a fast 503; if `results/ex12-mixed.json` exists, the check appends the short
+   excess long calls get a fast 503; then the same question to the limiter: a long call waits for tokens, the short one
+   must not; if `results/ex12-mixed.json` exists, the check appends the short
    calls' wait from your run).
 
 ## Definition of done
 - [ ] In the mixed run the short requests do not wait for a slot (p99 ≈ 0), regardless of the long ones.
 - [ ] The excess long calls get a fast 503 with `Retry-After`, not a response after minutes; the queue has a limit.
+- [ ] The wait budget covers the slot and the limiter; a short call does not stand behind a long one in either queue.
+- [ ] No endpoint calls the LLM client past the slots and the queue limit (100 letters → at most 32 calls at the provider).
 - [ ] From the `*-run.json` report you can read the backlog at the moment the inflow ended and the drain time.
 - [ ] `python check.py ex12` passes.
 
@@ -109,6 +126,9 @@ class, a queue limit, and a wait budget (a fast 503 with `Retry-After`).
 Answers: `solutions/questions_answers.md`.
 
 ## ★ Bonus (optional)
+Separate limiter queues have a price: under a steady stream of short calls the long ones may never collect their 4000
+tokens. Reproduce it (`PATCH /admin/config?provider=a` with `{"otpm": 12000}`) and propose a rule of fairness.
+
 Add priority: short requests may "borrow" free slots from the long pool when it is empty, but never the
 other way around. Measure run B with this change — what happens to the drain?
 
@@ -116,4 +136,4 @@ other way around. Measure run B with this change — what happens to the drain?
 
 Stuck? `solutions/hints/ex12_hint1.md` → `hint2` → `hint3`. The ready-made solution:
 `solutions/ex12_limiter.py` → `app/llm/limiter.py` (includes ex. 1, 6, 8) and
-`solutions/ex12_overload.py` → `app/overload.py`.
+`solutions/ex12_overload.py` → `app/overload.py`, `solutions/ex12_templates.py` → `app/templates.py`.

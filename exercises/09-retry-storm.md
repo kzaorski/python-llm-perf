@@ -21,6 +21,8 @@ whether the retries save anything at all. You leave a single retry layer with ba
 - **Retry budget** — retries ≤ a fraction (e.g. 20%) of the requests in the last window. In a mass outage
   you retry little instead of multiplying traffic ×3. Pitfall: without a budget, retries are "free" only
   when errors are rare.
+- **Success ≠ a response within the contract** — a 200 on the third attempt after 6 s is a success for the server, but
+  the customer has a limit of their own. Goodput counts only the responses the customer could still use.
 - **Do not retry timeouts (at this level)** — a provider that did not answer in time is usually still
   working on the previous attempt; a repeat doubles its load and your wait (ex. 10).
 
@@ -64,16 +66,34 @@ whether the retries save anything at all. You leave a single retry layer with ba
    In my run (harness, 10/s × 20 s): **3.65 HTTP attempts / request** (730 attempts, 567 × 529), 163 OK,
    p99 6.4 s → **1.20** (240 attempts, 88 × 529), 152 OK, p99 3.6 s. Almost the same number of successes —
    retries without backoff saved nothing; they only loaded the provider three times over.
-7. `curl -s -X POST 127.0.0.1:8061/admin/reset` and `python check.py ex09`.
+7. **The decision.** The k6 summary also shows `on_time_short` — the share of all requests with a 200 within 4 s. Fill in
+   the table from your two runs:
+
+   | 10/s × 20 s, `overload` | before | after |
+   |---|---|---|
+   | requests ending with a 200 | 171/201 = **85.1%** | 164/201 = **81.6%** |
+   | a 200 within 4 s (`on_time_short`) | **74.6%** | **81.6%** |
+   | HTTP attempts per request | 3.13 | 1.20 |
+   | p99 | 5.9 s | 3.5 s |
+
+   (My numbers from a separate pair of runs; in the earlier pair from step 6 the successes were 163 vs 152 of 200.)
+
+   Two customers of this service have different contracts: **(A)** a nightly report — "at least 80% of requests end with
+   a 200, the time does not matter"; **(B)** an agent on the phone — "a 200 within 4 s". For each of them write down:
+   do you deploy the change or not, and which number decides. Then a third view: the provider bills every attempt that
+   generated tokens and may cut you off for flooding it — does that change your answer for (A)?
+8. `curl -s -X POST 127.0.0.1:8061/admin/reset` and `python check.py ex09`.
 
 ## Definition of done
 - [ ] With the `overload` profile there are ≤ 1.5 HTTP attempts per request.
 - [ ] A single retry layer (SDK `max_retries=0` for short requests), with jitter, `retry-after` and a budget.
 - [ ] You can calculate the amplification from `/diag` and from Prometheus.
+- [ ] You have a written deploy decision for contracts A and B, each with the number that decides.
 - [ ] `python check.py ex09` passes.
 
 ## Review questions
-1. After the fix there are FEWER successes (152 vs 163). Why is this not a regression?
+1. After the fix there are a few percent FEWER successes. For which contract is that a regression, and what would you
+   do to win those successes back without returning to nine attempts?
 2. Why is full jitter (random from 0) better than "backoff ± 10%"?
 3. Where should the only retry layer live — in the SDK or in the application? What argues for each option here?
 

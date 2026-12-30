@@ -1,8 +1,10 @@
 // Shared parts of the k6 scenarios of the python-llm-perf course.
 // - times from the app's Server-Timing header (wait / llm / ttft / total) as separate Trends per class,
 // - status counters per class (200 / 499 / 502 / 503 / 504 / 0 = a timeout or a dropped connection on the k6 side),
+// - on_time_<class>: the share of requests with a 200 within the SLO (the goodput of the contract, not "no error"),
+// - generator_errors: connections k6 itself failed to open (Docker Desktop, `dial: i/o timeout`) — outside on_time_*,
 // - handleSummary: writes the summary to /results/<NAME>.json (the ./results directory in the repo) + text to the console.
-import { Counter, Trend } from 'k6/metrics';
+import { Counter, Rate, Trend } from 'k6/metrics';
 
 export const APP = __ENV.APP_URL || 'http://host.docker.internal:8060';
 export const REQUEST_CLASSES = ['short', 'long'];
@@ -10,10 +12,15 @@ const CODES = [200, 429, 499, 500, 502, 503, 504, 0];
 
 const trends = {};
 const status_counters = {};
+const on_time = {};
+const generator_errors = new Counter('generator_errors');
+// The contract of the class [ms]; override: -e SLO_SHORT_MS=3000. Long requests have a limit only when the test sets one.
+const SLO_MS = { short: parseFloat(__ENV.SLO_SHORT_MS || '4000'), long: parseFloat(__ENV.SLO_LONG_MS || '330000') };
 for (const k of REQUEST_CLASSES) {
   for (const t of ['wait', 'llm', 'ttft', 'total']) {
     trends[`${t}_${k}`] = new Trend(`app_${t}_${k}`, true);
   }
+  on_time[k] = new Rate(`on_time_${k}`);
   for (const c of CODES) {
     status_counters[`${k}_${c}`] = new Counter(`status_${k}_${c}`);
   }
@@ -29,8 +36,16 @@ export function serverTiming(res) {
   return out;
 }
 
+// k6 error codes 1200–1299 = TCP: the request never reached the app, so it says nothing about the app.
+export function isGeneratorError(res) {
+  if (res.status !== 0 || !(res.error_code >= 1200 && res.error_code < 1300)) return false;
+  generator_errors.add(1);
+  return true;
+}
+
 // Records the app's times and the status of a request of the given class.
-export function record(res, requestClass) {
+export function record(res, requestClass, sloMs = SLO_MS[requestClass]) {
+  if (!isGeneratorError(res)) on_time[requestClass].add(res.status === 200 && res.timings.duration <= sloMs);
   const code = CODES.includes(res.status) ? res.status : 500;
   status_counters[`${requestClass}_${code}`].add(1);
   const st = serverTiming(res);

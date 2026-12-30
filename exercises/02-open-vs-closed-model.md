@@ -1,6 +1,6 @@
 # Exercise 2: k6 — open vs closed model (coordinated omission)
 
-> Time: ~40 min (two k6 runs of 60 s each + analysis)
+> Time: ~45 min (three k6 runs of 60 s each + analysis)
 
 > Block I. Theory: `00-theory.md` "Open vs closed model and coordinated omission", "Percentiles and the tail";
 > block reading `01a-queueing-theory-in-practice.md`.
@@ -51,10 +51,17 @@ in `k6/open_model.js`.
    |---|---|---|---|---|
    | closed, 4 VUs with no pause | 3.75/s | 1.04 / **1.57 s** | 0 | 0 |
    | open, 4/s | 3.52/s (arrival rate 4/s > capacity ~3.8/s) | 2.99 / **4.41 s** | 3.28 s | 0 |
+   | open, 3/s (below) | 2.96/s | 1.03 / **1.58 s** | 0.10 s | 0 |
 
    The closed model does not see the queue (wait 0 — each VU waits for its own response, so there are
    never more than 4 requests at once). The open model, at the same nominal intensity, shows the queue
    on the semaphore.
+
+   A fair comparison needs one more run: `-e RESULT=ex02-open-3 -e RATE=3`, i.e. **below** the capacity. There the two
+   models agree — the closed one is not "always wrong", it hides exactly the moment when a queue appears. And the p99
+   of the 4/s run is not a property of the system: the arrival rate is higher than the capacity, there is no steady state,
+   so a test twice as long shows a p99 about twice as large. Above the capacity report how fast the queue grows, not a
+   percentile.
 6. The pitfall "VU = requests/s": repeat the closed model with a 1 s pause:
    ```bash
    docker compose run --rm k6 run -o experimental-prometheus-rw /scripts/closed_model.js -e VUS=4 -e PAUSE_S=1 -e DURATION=40s

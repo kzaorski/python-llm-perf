@@ -33,7 +33,7 @@ with the `LLM_SLOTS` variable.
    waiting start to grow? What will `llm_inflight{request_class="short"}` be then?
 3. The ramp on 4 slots (the application after ex. 2, started as usual):
    ```bash
-   docker compose run --rm k6 run -o experimental-prometheus-rw /scripts/ramp.js -e FROM=1 -e TO=6 -e STEP_RPS=1 -e STEP_S=20
+   docker compose run --rm k6 run -o experimental-prometheus-rw -e RESULT=ex03-ramp-4 /scripts/ramp.js -e FROM=1 -e TO=6 -e STEP_RPS=1 -e STEP_S=20
    ```
    It takes ~2.5 min. While it runs, watch in Grafana (Explore → Prometheus, range "Last 5 minutes",
    mode "Range"):
@@ -60,7 +60,7 @@ with the `LLM_SLOTS` variable.
 5. **Hypothesis:** where will the knee fall with 32 slots? (32 / 1.06 s ≈ ?)
 6. The second ramp, from 4 to 44 requests/s in steps of 8, 20 s each:
    ```bash
-   docker compose run --rm k6 run -o experimental-prometheus-rw /scripts/ramp.js -e FROM=4 -e TO=44 -e STEP_RPS=8 -e STEP_S=20
+   docker compose run --rm k6 run -o experimental-prometheus-rw -e RESULT=ex03-ramp /scripts/ramp.js -e FROM=4 -e TO=44 -e STEP_RPS=8 -e STEP_S=20
    ```
    In my run (~22 s windows from Prometheus):
 
@@ -80,7 +80,10 @@ with the `LLM_SLOTS` variable.
    you do not plan work anyway.
 8. Go back to the normal way of starting the application (without `LLM_SLOTS`) — you will change the
    default number of slots in the code in ex. 6.
-9. `python check.py ex03` (checks that there is a ramp record `results/ex03-ramp.json` with ≥ 200 requests).
+9. **Your evidence.** Save a few lines in your notes: the calculated and the measured knee for 4 and for 32 slots, the
+   difference in percent, and the sentence "for 20/s I set … slots, because …". The machine only checks that the ramps
+   ran; the conclusion is yours — compare it with `solutions/questions_answers.md` (ex. 03).
+10. `python check.py ex03` (checks that there is a ramp record `results/ex03-ramp.json` with ≥ 200 requests).
 
 ## Definition of done
 - [ ] The number of slots calculated from Little's law agrees with the knee measured by the ramp (±15%).

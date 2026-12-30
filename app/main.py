@@ -12,7 +12,8 @@ Endpoints (request class in parentheses; short = seconds, long = 60–300 s):
   POST /claims/{n}/summary/async    summary through the task queue → {"task": id}  — ex. 14 (app/tasks.py)
   GET  /jobs/{id}                   state/result of a task from the queue
   GET  /faq?q=…                     answer to a frequently asked question, Redis cache — ex. 15 (app/cache.py)
-  POST /claims/{n}/priority         claim priority, batched                        — ex. 16 (app/batch.py)
+  POST /claims/{n}/case             complete reply: 3 LLM calls, one time budget   — ex. 16 (app/case.py)
+  POST /claims/{n}/priority         claim priority, batched                        — ex. 16b, optional (app/batch.py)
   GET  /health, GET /diag, GET /diag/ping
 
 The x-mock-ttft-ms / x-mock-total-s / x-mock-output-tokens headers of the request go to the mock LLM
@@ -38,7 +39,7 @@ telemetry.configure()
 
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor  # noqa: E402
 
-from . import batch, cache, classification, data, pipeline, state, stream, tasks, templates  # noqa: E402
+from . import batch, cache, case, classification, data, pipeline, state, stream, tasks, templates  # noqa: E402
 from .errors import ClientDisconnected, DeadlineExceeded, NotImplementedTODO, Rejected  # noqa: E402
 from .llm import LLMJob, client  # noqa: E402
 
@@ -59,7 +60,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="claims-assistant (python-llm-perf)", version="1.0", lifespan=lifespan)
-for r in (classification.router, templates.router, stream.router, cache.router, batch.router):
+for r in (classification.router, templates.router, stream.router, cache.router, batch.router, case.router):
     app.include_router(r)
 
 

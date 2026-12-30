@@ -1,6 +1,9 @@
-# Ex. 16 — hint 2 (metrics)
+# Ex. 16 — hint 2 (API)
 
-- The response of `POST /claims/{n}/priority` carries `batch_size` and `batch_wait_ms`.
-- Prometheus: `sum(app_batch_size_sum) / sum(app_batch_size_count)` — the average batch since the process start.
-- Little: a window T at λ requests/s collects on average λ·T claims (30/s × 0.05 s ≈ 1.5; in a burst of 30 at once — more).
-- The check's criteria: a single request < 1.2 s, with 30 parallel 1 < batch ≤ 32.
+- `t_end = asyncio.get_running_loop().time() + BUDGET_S` and `async with asyncio.timeout_at(t_end - reserve):` — a point
+  in time, not a duration, so the time already spent counts by itself.
+- `asyncio.create_task(...)` starts a step right away; `await asyncio.wait({task}, timeout=0.5)` waits but neither cancels
+  nor raises (unlike `wait_for`).
+- `TaskGroup` does not fit here: the failure of the optional step would cancel the required one.
+- `task.cancel()` only asks; `await asyncio.gather(..., return_exceptions=True)` waits until the slot is really released.
+- Turn `TimeoutError` into `DeadlineExceeded("case", BUDGET_S)` — the application makes a 504 of it.

@@ -62,7 +62,7 @@ async def reply_stream(n: int, request: Request):
                     if n_chunks == 1:
                         first_chunk(timings, t0)
                     yield sse("delta", {"text": text})
-                    # Starlette (ASGI ≥ 2.4) will not stop the generator on a disconnect by itself — we check
+                    # with a server that reports ASGI ≥ 2.4 Starlette will not stop the generator on a disconnect — we check
                     if n_chunks % 20 == 0 and await request.is_disconnected():
                         outcome = "cancelled"
                         return

@@ -13,9 +13,14 @@ side. You will also see what the limiter does NOT fix: throughput.
 
 ## Theory in a nutshell
 - **LLM provider limits** — token buckets that refill continuously: RPM (requests/min), ITPM (input
-  tokens/min), OTPM (output tokens/min; the provider reserves `max_tokens` at the start of the call).
-  Exceeding any of them → `429 rate_limit_error` + `retry-after`. Pitfall: with short prompts and a large
-  `max_tokens`, the bottleneck is OTPM, not RPM.
+  tokens/min), OTPM (output tokens/min).
+  Exceeding any of them → `429 rate_limit_error` + `retry-after`. Pitfall: with short prompts and long responses,
+  the bottleneck is OTPM, not RPM.
+- **Where the mock simplifies** — it reserves the whole `max_tokens` from OTPM at the start of a call. The real Claude
+  API counts only the tokens actually generated, as they are produced; a higher `max_tokens` costs nothing there. So in
+  production do not lower `max_tokens` "to gain throughput". Two more differences: tokens read from the prompt cache do not
+  count toward ITPM (for most models), and a **ramp limit** can return a 429 after a sharp jump of traffic although the
+  RPM/ITPM/OTPM still have room (`error.details.error_code` = `ramp_limit_exceeded`).
 - **Headers** — every response carries `anthropic-ratelimit-{requests,input-tokens,output-tokens}-{limit,remaining,reset}`.
   Why: the client knows the limit and the bucket state before it gets a 429. Pitfall: a non-streaming
   response carries the headers only after the whole generation — do not wait for them before you send the
@@ -37,7 +42,7 @@ side. You will also see what the limiter does NOT fix: throughput.
      127.0.0.1:8061/v1/messages | grep -i ratelimit
    ```
    In my run: `requests-limit: 120`, `input-tokens-limit: 60000`, `output-tokens-limit: 12000`, and after one
-   call `output-tokens-remaining: 11800` (the reserved `max_tokens` = 200), plus `*-reset`.
+   call `output-tokens-remaining: 11800` (the mock reserved `max_tokens` = 200), plus `*-reset`.
 2. **Calculation and hypothesis.** A summary has `max_tokens=200`. How many summaries/min will the output
    token limit let through? And RPM? What happens with traffic of 3/s for 60 s (180 requests)? How many
    429s will the mock see, and how many errors will the client get?
@@ -54,7 +59,7 @@ side. You will also see what the limiter does NOT fix: throughput.
    ```
    The client got fewer errors than the mock returned 429s — why? (Hint: who retries, ex. 9.)
 5. Open **`app/llm/limiter.py`**: `pace()` and `update_from_headers()` (`TODO ex. 08`). Add:
-   - two buckets: requests/min and output tokens/min (you reserve `max_tokens`), refilled continuously,
+   - two buckets: requests/min and output tokens/min (you reserve `max_tokens` — a cautious estimate, see question 1), refilled continuously,
    - `update_from_headers()`: from `*-limit` and `*-remaining` you set the limit and correct the level
      downward; on `status == 429` you hold everyone until `retry-after`,
    - `pace()`: you wait (FIFO, `asyncio.Lock`) until both buckets have tokens and the pause has elapsed;
@@ -81,7 +86,8 @@ side. You will also see what the limiter does NOT fix: throughput.
 - [ ] `python check.py ex08` passes.
 
 ## Review questions
-1. Why does the limiter reserve `max_tokens` instead of the actual number of response tokens?
+1. The limiter reserves `max_tokens` before the call. The real API counts only generated tokens. What does the cautious
+   reservation cost you when responses use on average 20% of `max_tokens`, and how would you give the difference back?
 2. Two application processes, each with its own bucket. What happens, and how do the `*-remaining` headers help?
 3. Why hold EVERYONE after the first 429, and not just that one request?
 

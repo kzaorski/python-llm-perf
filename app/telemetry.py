@@ -11,6 +11,8 @@ that the other modules use (Prometheus names after OTLP conversion in parenthese
                              provider_timeout / provider_rate_limited                 (`app_requests_total`)
 - `llm.http.attempts`        every HTTP attempt to the provider (including SDK retries) (`llm_http_attempts_total`)
 - `llm.http.responses`       provider responses by status                             (`llm_http_responses_total`)
+- `llm.tokens`               tokens of finished calls, attributes `kind` (input / output), `endpoint` (`llm_tokens_total`);
+                             the app does not see the tokens of calls it cancelled — the provider's bill may be higher
 - `llm.waiting` / `llm.inflight` / `llm.oldest_waiting_age` — state of the LLM queue per class (gauge)
 - `app.event_loop.lag`  [s]  event loop delay (sampled every 100 ms)                  (`app_event_loop_lag_seconds_*`)
 - `app.stream.first_chunk` [s] from the request entering to the FIRST stream chunk being sent to the client
@@ -99,12 +101,12 @@ def _pyroscope(tp: TracerProvider) -> None:
 
 # Instruments — created in configure(); until then no-op placeholders (importing has no side effects).
 H_QUEUE_WAIT = H_CALL = H_TTFT = H_REQUEST = H_LAG = H_FIRST_CHUNK = None
-C_REQUESTS = C_ATTEMPTS = C_RESPONSES = C_CACHE = None
+C_REQUESTS = C_ATTEMPTS = C_RESPONSES = C_CACHE = C_TOKENS = None
 H_BATCH = None
 
 
 def _instruments() -> None:
-    global H_QUEUE_WAIT, H_CALL, H_TTFT, H_REQUEST, H_LAG, H_FIRST_CHUNK, C_REQUESTS, C_ATTEMPTS, C_RESPONSES, C_CACHE, H_BATCH
+    global H_QUEUE_WAIT, H_CALL, H_TTFT, H_REQUEST, H_LAG, H_FIRST_CHUNK, C_REQUESTS, C_ATTEMPTS, C_RESPONSES, C_CACHE, H_BATCH, C_TOKENS
     H_QUEUE_WAIT = meter.create_histogram("llm.queue.wait", unit="s", description="Time waiting for an LLM slot")
     H_CALL = meter.create_histogram("llm.call.duration", unit="s", description="LLM call time (service)")
     H_TTFT = meter.create_histogram("llm.ttft", unit="s", description="Time to first token")
@@ -116,6 +118,7 @@ def _instruments() -> None:
     C_REQUESTS = meter.create_counter("app.requests", description="Requests by outcome")
     C_ATTEMPTS = meter.create_counter("llm.http.attempts", description="HTTP attempts to the provider (with SDK retries)")
     C_RESPONSES = meter.create_counter("llm.http.responses", description="Provider responses by status")
+    C_TOKENS = meter.create_counter("llm.tokens", description="Tokens of finished LLM calls (input / output)")
     C_CACHE = meter.create_counter("app.cache", description="Response cache: hit / miss / shared")
 
     def _obs(attribute):

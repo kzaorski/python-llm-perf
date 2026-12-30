@@ -115,7 +115,9 @@ your train leaves will send you away right now.
 **Why it matters.** In the course, the wait budget (ex. 12: 5 s / 20 s) and the call deadline (ex. 10:
 short 30 s, long 330 s, `asyncio.timeout`) are two parts of the same request budget. Without them, a
 request can wait minutes in the queue and then still occupy a slot at the provider for more minutes —
-for a client that disconnected long ago.
+for a client that disconnected long ago. When one request consists of several calls, the sum of the
+steps' own limits is not a limit: three calls × 30 s = up to 90 s, although each one is "within its deadline". Ex. 16
+measures it and replaces the three limits with one point in time (8 s) that every step inherits.
 
 **Common mistake.** One shared deadline for all classes. 150 s "saves" the short calls but kills every
 analysis that takes 200 s (a test run while building the course: 7 / 7 long streams exceeded their
@@ -132,9 +134,11 @@ semaphore slot and the provider slot are released right away. The server learns 
 through ASGI (the `http.disconnect` event, in Starlette `await request.is_disconnected()`).
 
 Two pitfalls measured while building the course:
-- **Starlette 1.10 with ASGI spec ≥ 2.4 does not listen for disconnects in `StreamingResponse`** —
-  the application has to check `request.is_disconnected()` itself (in the course: a guard every 0.5 s
-  next to the LLM call, a check every few chunks in a stream);
+- **who listens for the disconnect depends on the server** — in an ordinary handler nobody does: the application
+  has to check `request.is_disconnected()` itself (in the course: a guard every 0.5 s next to the LLM call). In a
+  `StreamingResponse` Starlette 1.10 listens only when the server reports an ASGI spec below 2.4. uvicorn 0.54 reports 2.3,
+  so here the generator is cancelled; with a server that reports ≥ 2.4 it is not, hence the additional check every few
+  chunks — do not rely on a detail that changes with the server;
 - **`@app.middleware("http")` (BaseHTTPMiddleware) breaks `request.is_disconnected()`** in handlers —
   with it, cancellation did not work at all (6 / 6 generations finished as wasted work). The course
   application's middleware is written as pure ASGI.
@@ -150,8 +154,8 @@ request. Ex. 10: 6 analyses with 150 s of generation, the client gives up after 
 - with cancellation: slots free up after **0.7 s**, 6 generations cancelled.
 
 In the final (4 flaws at once), the missing cancellation shows up as `mock_llm_cancelled_total` = 0
-with abandoning clients and a drain of **125 s** after the end of traffic (with cancellation: 24
-cancelled, drain 32 s).
+with abandoning clients and a drain of **126 s** after the end of traffic (with cancellation: 24
+cancelled, drain 31 s).
 
 **Common mistake.** "The client disconnected, so the server stopped working." By default it did not:
 the coroutine keeps waiting for the provider and the provider keeps generating. How to check: after
@@ -205,8 +209,8 @@ it late — each measures something different.
 
 **Why it matters.** Ex. 13: 20 streams, 5 at a time — with buffering the first chunk at the client is
 p50 **2.19 s = 100%** of the total, after the fix (`yield` of every chunk) **0.55 s = 19%** of the
-total (2.89 s). In the final: the first chunk to the client p50 **8.07 s** with a provider TTFT of
-0.63 s — the difference is an unambiguous sign of buffering (without the flaw: 0.48 s vs 0.48 s).
+total (2.89 s). In the final: the first chunk to the client p50 **7.8 s** with a provider TTFT of
+0.47 s — at most 5 s of it is the slot wait, the rest is buffering (without the flaws: 0.46 s vs 0.46 s).
 
 **Common mistake.** Trusting the timing metric from the load generator. In k6, `http_req_waiting` with
 SSE is the time **to the headers** — and `StreamingResponse` sends the headers right away, before the

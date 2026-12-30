@@ -18,10 +18,15 @@ for a while, then we check on it with a single probe request.
   N failures **open** (for T seconds straight to `b`, giving `a` time to get back on its feet) → after T
   **half-open** (one probe request to `a`; success closes, failure opens again). Why: an outage costs N
   timeouts, not all of them. Pitfall: requests that are already waiting for `a` will pay the timeout anyway.
+- **A probe has three endings, not two** — success, failure and **cancellation** (the client left, the deadline
+  passed). A cancelled probe says nothing about `a`, but it has to give back the place of the probe. Otherwise one
+  impatient client leaves the breaker in half-open forever: `a` recovered long ago, and all the traffic still goes to `b`.
 - **What counts as a failure?** A hang, a connection error, a 5xx — yes. **429 and 529 — no**: they mean
   "too much traffic", and moving it to `b` carries the storm over to the backup provider.
   `APITimeoutError` is a subclass of `APIConnectionError` (`except APIConnectionError` catches it), and
-  `OverloadedError` (529) is not a subclass of `InternalServerError`.
+  `OverloadedError` (529) is not a subclass of `InternalServerError`. The long calls go as a stream (ex. 10), and a stream
+  raises raw `httpx2` exceptions — without `httpx2.TransportError` on the list a hung analysis neither counts as a
+  failure nor reaches `b`. `httpx2.PoolTimeout` is the exception: that is our own pool (ex. 6), not the provider.
 - **State visibility** — the breaker state as a span attribute (`llm.cb.state`) and a transition counter in
   `/diag`. Without them, "why is traffic going to b?" is a puzzle.
 
@@ -47,7 +52,8 @@ for a while, then we check on it with a single probe request.
 4. Open **`app/llm/fallback.py`** (`TODO ex. 11`). Add a breaker class (state, a consecutive failure
    counter, the opening time, a "probe in flight" flag) and use it in `invoke()`: ask `a` only when the
    breaker allows it; success → close; failure (`_is_outage(e)`) → count it; any other error → let it
-   propagate. Set the `llm.cb.state` attribute on the current span and write the state transitions to
+   propagate. Release the "probe in flight" flag in `finally` — `asyncio.CancelledError` is not caught by
+   `except Exception`. Set the `llm.cb.state` attribute on the current span and write the state transitions to
    `state.OUTCOMES` (`("cb", "a", "closed->open")`) — you will see them in `/diag`. Thresholds: 5 failures,
    30 s open.
 5. Restart the application, run the `PATCH` from step 2 again, and repeat step 3 with `-e RESULT=ex11-after`.
@@ -65,13 +71,15 @@ for a while, then we check on it with a single probe request.
 ## Definition of done
 - [ ] With `a` hung, the median response time drops below 12 s, and < 60% of requests go to `a`.
 - [ ] 429/529 do NOT switch traffic to `b` (check `_is_outage`).
+- [ ] After `a` recovers the traffic comes back to it, also when the client of the probe disconnected.
 - [ ] The breaker state is visible in the trace (`llm.cb.state`) and in `/diag`.
 - [ ] `python check.py ex11` passes.
 
 ## Review questions
 1. Why must a 529 neither open the breaker nor trigger the fallback?
 2. What would happen if, in the half-open state, all requests were let through to `a` instead of one?
-3. Go back to ex. 6, step 8: how does the breaker change the effects of a `PoolTimeout` with the fallback on?
+3. An analysis breaks after 3 minutes of generation. Should `b` start it from the beginning? What does it depend on?
+4. Go back to ex. 6, step 8: how does the breaker change the effects of a `PoolTimeout` with the fallback on?
 
 Answers: `solutions/questions_answers.md`.
 

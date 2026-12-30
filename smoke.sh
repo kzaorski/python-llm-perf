@@ -5,7 +5,7 @@
 #   ./smoke.sh quick      # only check.py --all on the final state (no k6; ex. 02/03 will use the old results)
 #
 # Requires: `docker compose up -d --wait` (the llmperf stack), .venv with requirements.txt, free ports 8060/8062/8063
-# (stop your own app, gunicorn, the worker and the queue metrics exporter). Time: ~7 min (quick: ~4 min).
+# (stop your own app, gunicorn, the worker and the queue metrics exporter). Time: ~9 min (quick: ~7 min).
 # At the end it stops everything it started and resets the mock.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -44,6 +44,11 @@ for port in 8060 8062 8063; do
 done
 curl -fsS 127.0.0.1:8061/health >/dev/null || { echo "the mock LLM is not running — docker compose up -d --wait"; exit 2; }
 curl -fsS -u admin:admin 127.0.0.1:3060/api/health >/dev/null || { echo "Grafana/LGTM is not running"; exit 2; }
+
+[ -f data/claims.jsonl ] || { echo "no data/claims.jsonl — python scripts/generate_claims.py"; exit 2; }
+
+echo "== the frozen skeleton, incidents and solutions without the network"
+$PY scripts/selftest.py
 
 wait_for() {  # url
   for _ in $(seq 1 100); do curl -fsS "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done
@@ -84,4 +89,5 @@ PIDS+=("$!")
 wait_for http://127.0.0.1:8062/health
 wait_for http://127.0.0.1:8063/metrics
 sleep 3
-$PY check.py --all
+[ -f results/ex17-comparison.json ] || $PY scripts/compare_with_claude.py --mock-only -n 3 >/dev/null
+$PY check.py --all 16b

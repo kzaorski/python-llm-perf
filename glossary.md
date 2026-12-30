@@ -8,8 +8,8 @@ only a quick cheat sheet.
 
 Exercise map: ex. 1–3 = measurement and queueing theory (trace, open/closed model, Little's law and the
 knee), ex. 4–7 = asyncio, pools, processes, ex. 8–11 = the provider (limits, retries, timeouts, fallback),
-ex. 12–13 = backpressure and streaming, ex. 14–17 = task queue, cache, batching, comparison with the real
-Claude, ex. 18 = the final.
+ex. 12–13 = backpressure and streaming, ex. 14–17 = task queue, cache, several calls with one deadline,
+calibration against the real Claude (16b, optional = batching), ex. 18 = the final.
 
 ---
 
@@ -39,6 +39,9 @@ throughput, and the difference goes into the queue. The traffic phase is called 
 **`asyncio.timeout`** — a context manager with a total limit for a block of code; when exceeded it cancels the
 task and raises `TimeoutError`. In the course it serves as the deadline of an LLM call. → 08a, ex. 10.
 
+**At-least-once delivery** — a task counts as done only after the acknowledgment, so after a worker dies it is executed
+again (in taskiq + Redis Streams after `idle_timeout`); hence tasks must be idempotent. → 14a, ex. 14.
+
 **Backlog** — the number of requests waiting and in progress at the moment the inflow ends; reported together
 with the age of the oldest and the drain time. → 00, ex. 12, 18.
 
@@ -53,7 +56,7 @@ practice: a bounded queue and load shedding. → 12a, ex. 12.
 pure ASGI. → 12a, ex. 10.
 
 **Batching** — gluing many requests into one LLM call; parameters: window and maximum size, batch ≈
-min(λ · window, max), latency + ≤ window. It reduces the number of requests, not tokens. → 14a, ex. 16.
+min(λ · window, max), latency + ≤ window. It reduces the number of requests, not tokens. → 14a, ex. 16b.
 
 **Bottleneck** — the service center with the smallest capacity on the path; only widening it increases
 throughput. → 01a, ex. 6, 8.
@@ -95,6 +98,12 @@ slows itself down under load. → 00, ex. 2.
 so it does not measure the requests that would wait in the queue in real traffic. Measured: p99 1.57 s
 (closed) vs 4.41 s (open). → 00, ex. 2.
 
+**Cost per 1000 results within the contract** — the whole bill (abandoned and late generations included) divided by the
+results the customer could use, × 1000. With zero such results it is undefined, not zero. → ex. 16, 18.
+
+**Critical path** — the longest chain of steps that wait for each other; it decides the time of a request made of several
+calls. → ex. 16.
+
 **Deadline** — an absolute time limit for the whole request (wait + call + retries), after which the result
 loses its value; in the course per class: 30 s / 330 s. → 08a, 12a, ex. 10, 12.
 
@@ -127,6 +136,9 @@ shorter than the longest request, it cuts multi-minute calls and falsifies the d
 
 **gunicorn** — a process manager; `-k sync` = one request per process and the default `--timeout 30` that
 kills the worker, `-k uvicorn_worker.UvicornWorker` = an asyncio loop in every process. → 04a, ex. 7.
+
+**Goodput** — the rate of results that met the contract (a 200 **and** in time), unlike throughput, which counts all
+finished requests. In k6: `on_time_*`, `contract_*`. → ex. 9, 16, 18.
 
 **Head-of-line blocking** — short requests wait behind long ones in a shared queue and pool; measured: short
 requests wait p50 29 s with a service time of ~1 s. → 01a, ex. 12.
@@ -186,6 +198,9 @@ the path is set by its bottleneck. → 00, ex. 4.
 **OTPM** — the output tokens per minute limit; the mock's `limits` profile: 12,000 → 60 summaries of 200
 tokens per minute. → 00, 08a, ex. 8.
 
+**Partial result** — a reply without the optional step, delivered in time and marked (`partial`); it needs a metric,
+otherwise the drop in quality is invisible. → ex. 16.
+
 **Pending** — entries delivered to a worker but not acknowledged (`XPENDING`): in progress + prefetched;
 healthy ≈ the worker's concurrency. → 14a, ex. 14.
 
@@ -204,6 +219,9 @@ and hoards work in one process. → 14a, ex. 14.
 **Profile, CPU vs wall-clock** — a CPU profile samples the threads that are computing, a wall-clock profile
 samples all of them (including those waiting in a blocking call). Neither sees a suspended coroutine.
 → 00, ex. 4.
+
+**Prompt caching (provider)** — the provider reads a repeated beginning of the prompt from its cache: cheaper input and a
+shorter TTFT, but the call still happens; not the same as the response cache. → 14a.
 
 **Queue lag** — the number of stream entries not yet delivered to the consumer group (`XINFO GROUPS`); the true
 length of the task queue (`queue_lag`). → 14a, ex. 14.
@@ -254,7 +272,7 @@ connection, a thread, the event loop); the unit of the network-of-queues model. 
 basis of the capacity calculation X_max = c / S. → 00, 01a, ex. 1, 3.
 
 **Single-flight** — on a cache miss only the first request computes, the rest wait for its result (an
-`asyncio.Future` within a process, `SET NX PX` in Redis across processes). → 14a, ex. 15.
+a shared `asyncio.Task` within a process, `SET NX PX` in Redis across processes). → 14a, ex. 15.
 
 **SLO (service level objective)** — a measurable target for a service, for example a latency percentile that
 must stay below a threshold; the age of the oldest waiting request is its best early signal.

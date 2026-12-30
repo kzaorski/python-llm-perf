@@ -26,8 +26,12 @@ STREAM = "llmperf:tasks"
 GROUP = "llmperf-worker"
 PREFETCH = int(os.environ.get("TASKS_PREFETCH", "100"))   # F15: the default xread_count of taskiq-redis
 
+# Delivered but not acknowledged for this long → the task goes to another worker (its owner is considered dead). It has to be
+# longer than the longest task, otherwise a healthy long task gets executed twice.
+IDLE_S = float(os.environ.get("TASKS_IDLE_S", "600"))
+
 broker = RedisStreamBroker(config.REDIS_URL, queue_name=STREAM, consumer_group_name=GROUP,
-                           xread_count=PREFETCH).with_result_backend(
+                           xread_count=PREFETCH, idle_timeout=int(IDLE_S * 1000)).with_result_backend(
     RedisAsyncResultBackend(config.REDIS_URL, result_ex_time=3600))
 
 _C_COMPLETED = _H_DURATION = _H_WAIT = None

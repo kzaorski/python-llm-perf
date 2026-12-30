@@ -30,6 +30,8 @@ async def _wait_for_disconnect(request: Request) -> None:
 
 async def with_deadline(request: Request | None, request_class: str, fn: Callable[[], Awaitable]):
     deadline = DEADLINE_S[request_class]
+    if request is not None and await request.is_disconnected():
+        raise ClientDisconnected()      # gone while waiting for a slot — do not start a generation for nobody
     work = asyncio.ensure_future(fn())
     guard = asyncio.ensure_future(_wait_for_disconnect(request)) if request is not None else None
     try:

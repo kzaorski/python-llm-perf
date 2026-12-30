@@ -24,18 +24,21 @@ After completing the course you can:
 - measure end-to-end TTFT and detect stream buffering that k6 does not see (ex. 13)
 - observe a task queue (lag, age of the oldest) and tune the worker's concurrency (ex. 14)
 - detect a cache stampede and fix it with single-flight (ex. 15)
-- choose the batch window and size by measuring both ends (ex. 16)
-- calibrate the capacity model on the real API (ex. 17, optional and paid)
-- diagnose a complex incident with several flaws at once (ex. 18)
+- divide one provider account between the API and background tasks; say what happens to the task of a dead worker (ex. 14)
+- keep one deadline over several LLM calls: parallel steps, a partial result, the cost per result within the contract (ex. 16)
+- (optional) choose the batch window and size by measuring both ends (ex. 16b)
+- calibrate the capacity model against real Claude: means for the slots, the spread for the headroom (ex. 17, no key needed)
+- diagnose an incident with several flaws from telemetry, repair it, prove it on the same traffic, decide: deploy or roll
+  back (ex. 18)
 
 ## Exercises
 
 | # | File | Time | What you do |
 |---|---|---|---|
-| — | `exercises/00-theory.md` | ~60 min | **Reading:** queues, Little's law, the knee, open/closed model, RED/USE, LLMs and minute-long calls (read first) |
+| — | `exercises/00-theory.md` | ~35 min | **Reading before ex. 1:** the sections from "Latency, throughput, concurrency" to "Open vs closed model" (the rest: see below the table) |
 | — | `exercises/01a-queueing-theory-in-practice.md` | ~30 min | **Reading:** queueing theory in practice (before Block I) |
 | 1 | `exercises/01-first-trace.md` | ~45 min | Start the stack, the first trace; the `llm.queue_wait` span, waiting in metrics |
-| 2 | `exercises/02-open-vs-closed-model.md` | ~40 min | k6: open vs closed model, coordinated omission (F14) |
+| 2 | `exercises/02-open-vs-closed-model.md` | ~45 min | k6: open vs closed model, coordinated omission (F14) |
 | 3 | `exercises/03-littles-law-capacity.md` | ~45 min + ~20 | Ramp, Little's law, the knee of the curve; **mini-incident I** |
 | — | `exercises/04a-asyncio-loop-and-pools.md` | ~30 min | **Reading:** asyncio, the event loop and pools (before Block II) |
 | 4 | `exercises/04-sync-client-in-async.md` | ~45 min | A synchronous client in `async def` — the system-level effect (F1) |
@@ -44,21 +47,27 @@ After completing the course you can:
 | 7 | `exercises/07-gunicorn-process-model.md` | ~45 min + ~20 | gunicorn sync vs UvicornWorker (F13); **mini-incident II** |
 | — | `exercises/08a-limits-retries-timeouts.md` | ~30 min | **Reading:** limits, retries, timeouts, fallback (before Block III) |
 | 8 | `exercises/08-provider-limits.md` | ~45 min | 429, limit headers, rate limiter (F4) |
-| 9 | `exercises/09-retry-storm.md` | ~40 min | Retry storm, jitter, budget (F5) |
+| 9 | `exercises/09-retry-storm.md` | ~50 min | Retry storm, jitter, budget; a decision under two contracts (F5) |
 | 10 | `exercises/10-timeouts-and-deadlines.md` | ~80 min | Timeouts, deadline, cancellation — multi-minute tests (F6, F16, F17) |
-| 11 | `exercises/11-fallback-circuit-breaker.md` | ~40 min + ~20 | Fallback with a circuit breaker (F12); **mini-incident III** |
+| 11 | `exercises/11-fallback-circuit-breaker.md` | ~45 min + ~20 | Fallback with a circuit breaker (F12); **mini-incident III** |
 | — | `exercises/12a-backpressure-and-streaming.md` | ~30 min | **Reading:** backpressure, load shedding, streaming (before Block IV) |
-| 12 | `exercises/12-backpressure-load-shedding.md` | ~90 min | Mixed traffic of seconds and minutes, 3-min inflow + drain (F7, F8, F18) |
+| 12 | `exercises/12-backpressure-load-shedding.md` | ~100 min | Mixed traffic of seconds and minutes, 3-min inflow + drain; no side doors (F7, F8, F18, F20) |
 | 13 | `exercises/13-streaming-ttft.md` | ~40 min + ~20 | Client-side TTFT, stream buffering (F9); **mini-incident IV** |
 | — | `exercises/14a-task-queues-cache-batching.md` | ~25 min | **Reading:** task queues, cache, batching (before Block V) |
-| 14 | `exercises/14-task-queue-worker.md` | ~50 min | taskiq: queue metrics, worker concurrency and prefetch (F15) |
-| 15 | `exercises/15-cache-stampede.md` | ~30 min | Cache stampede, single-flight (F10) |
-| 16 | `exercises/16-batching.md` | ~35 min | Batch window and size (F11) |
-| 17 | `exercises/17-mock-vs-claude.md` | ~30 min | Mock vs real Claude (optional, ≈ $0.005; without a key `--mock-only`) |
-| 18 | `exercises/18-final-incident.md` | ~90 min | **Final:** an incident with several flaws at once, diagnosis without code, report |
+| 14 | `exercises/14-task-queue-worker.md` | ~90 min | taskiq: queue metrics, worker concurrency (F15); one budget for the API and the worker; a killed worker |
+| 15 | `exercises/15-cache-stampede.md` | ~40 min | Cache stampede, single-flight that survives a client leaving (F10) |
+| 16 | `exercises/16-several-calls-one-deadline.md` | ~60 min | Three LLM calls, one 8 s budget, a partial result, cost per usable result (F19) |
+| 16b | `exercises/16b-batching.md` | (~35 min) | **Optional:** batch window and size (F11) |
+| 17 | `exercises/17-mock-vs-claude.md` | ~30 min | Mock vs a real sample of Claude, calibration (your own paid run is optional, ≈ $0.005) |
+| 18 | `exercises/18-final-incident.md` | ~2 h 15 | **Final:** an incident with several flaws: a report from telemetry, repair, proof, decision, a transfer task |
 
-In total: the exercises with mini-incidents ~16 h, the readings ~3.5 h (the reading times are an estimate of
-reading time). The longest exercises (10, 12, 18) contain real multi-minute tests — do not shorten them with the
+**The rest of `00-theory.md`** — read each section when the course reaches it: "RED and USE", "How to read traces, metrics and
+profiles" before ex. 3; "LLM specifics" before Block III; "Multi-minute calls" before ex. 10; "Diagnosis method" before the
+first mini-incident. The block readings `NNa` begin with what you need for the exercises; the "Common mistake" paragraphs
+are good for a second pass, after the block.
+
+In total: the exercises with mini-incidents ~18 h, the readings ~3.5 h spread over the course (estimates; without ex. 16b).
+Short on time? The core is ex. 1–4, 6, 8–10, 12, 14, 16, 18 (~13.5 h); for the rest take the state from `scripts/overlay.py`. The longest exercises (10, 12, 18) contain real multi-minute tests — do not shorten them with the
 second-long profile, which is only for a quick preview.
 
 Concepts in a nutshell: `glossary.md`. Solutions and hints: the `solutions/` directory (`solutions/README.md`).

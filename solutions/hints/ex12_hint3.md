@@ -11,5 +11,10 @@ def max_wait(request_class): return MAX_WAIT_S[request_class]
 
 # limiter.py
 def semaphore(request_class): return _SEMAPHORES[request_class]
+_order = {"short": asyncio.Lock(), "long": asyncio.Lock()}      # pace(): a queue per class
+async def slot(...):
+    async with asyncio.timeout(max_wait):                       # ONE budget over both waits
+        await sem.acquire()
+        await pace(request_class, max_tokens)                   # on an exception: sem.release()
 ```
 The threshold values can come from env (`QUEUE_SHORT`, `WAIT_SHORT_S` …) — see `solutions/ex12_overload.py`. `python check.py ex12`.

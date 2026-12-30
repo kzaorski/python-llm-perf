@@ -24,6 +24,7 @@ import json
 import os
 import random
 import sys
+import threading
 import time
 import uuid
 
@@ -259,7 +260,9 @@ def ex05():
     require_app()
     h = {"x-mock-ttft-ms": "2000", "x-mock-total-s": "0.1"}
     w = traffic(claims("letter", 60), headers=h, timeout=60)
-    ts = [x["t"] for x in w if x["status"] == 200]
+    # after ex. 12 the letters go through the slot pool: that wait is reported (Server-Timing), so we subtract it.
+    # The wait for an anyio thread is not reported by anything — it stays in the time and gives the flaw away.
+    ts = [x["t"] - x["st"].get("wait", 0) for x in w if x["status"] == 200]
     expect(len(ts) == 60, f"only {len(ts)}/60 responses 200: {statuses(w)}")
     second_wave = sum(1 for t in ts if t > 1.5 * min(ts))
     expect(max(ts) < 1.5 * min(ts), f"{second_wave} of 60 requests waited for a second wave (min {min(ts):.2f} s, max {max(ts):.2f} s)"
@@ -333,7 +336,7 @@ def ex08():
     ok = sum(1 for x in w if x["status"] == 200)
     # after ex. 12 part of the wave of 90 requests gets OUR 503 (queue full / wait budget) — that is backpressure,
     # not an effect of the provider limits; it depends on the race at the start of the wave (smoke: 0–26 of 90)
-    bp = sum(1 for x in w if x["status"] == 503 and (x["json"] or {}).get("error") in ("queue_full", "slot_wait_timeout"))
+    bp = sum(1 for x in w if x["status"] == 503 and (x["json"] or {}).get("error") in ("queue_full", "slot_wait_timeout", "limit_wait_timeout"))
     expect(n429 <= max(1, 0.01 * n200), f"the mock returned {n429}× 429 with {n200}× 200 — no rate limiter; "
                                         f"app: {statuses(w)}")
     expect(ok + bp == 90 and ok >= 45, f"app: {statuses(w)} (including rejected by backpressure: {bp})")
@@ -342,7 +345,7 @@ def ex08():
 
 
 def ex09():
-    """The `overload` profile (capacity 8 + queue 8), traffic 10/s for 10 s: ≤ 1.5 HTTP attempts per request."""
+    """The `overload` profile (capacity 8 + queue 8), traffic 10/s for 10 s: ≤ 1.5 HTTP attempts per request, ≥ 60% OK."""
     require_app()
     mock_reset()
     try:
@@ -359,13 +362,31 @@ def ex09():
                                 "at once; is the slot pool already sized (ex. 06)?")
     expect(r <= 1.5, f"{attempts} HTTP attempts for {len(w)} requests = ×{r:.2f} (529: {d.get('529', 0)}) — retries "
                      "overlap (SDK × app) and come back in a wave")
-    return f"×{r:.2f} attempts per request (529: {d.get('529', 0)}, 200: {d.get('200', 0)})"
+    ok = sum(1 for x in w if x["status"] == 200)
+    expect(ok >= 0.6 * len(w), f"few attempts (×{r:.2f}), but only {ok}/{len(w)} requests succeeded: {statuses(w)} — "
+                               "giving up on everything is not a fix")
+    return f"×{r:.2f} attempts per request (529: {d.get('529', 0)}); clients: {ok}/{len(w)} OK"
 
 
 def ex10():
-    """A hung provider → a fast 504 (timeout per SLO), a disconnected client → generation aborted, long calls without SDK retries."""
+    """A hung provider → a fast 504 (timeout per SLO), a disconnected client → generation aborted, a long call that only sends
+    pings for 70 s → 200, long calls without SDK retries."""
     require_app()
     mock_reset()
+    long_client = httpx2.get(APP + "/diag", timeout=5).json()["clients"]["long"]
+    # c) (in the background) long, alive but silent: `ping` every 15 s and no token for 70 s — a working provider, not an outage
+    mock("/admin/config", "PATCH", {"early_start": True, "ping_interval_s": 15}, provider="a")
+    ping_result: dict = {}
+
+    def ping_call():
+        try:
+            ping_result["status"] = httpx2.post(f"{APP}/claims/2/analysis", timeout=100,
+                                                headers={"x-mock-ttft-ms": "70000", "x-mock-total-s": "2"}).status_code
+        except httpx2.TimeoutException:
+            pass
+    ping_probe = threading.Thread(target=ping_call, daemon=True)
+    if long_client["max_retries"] == 0:       # otherwise d) fails anyway, and SDK retries would leave minutes of work behind
+        ping_probe.start()
     # a) short: 60 s of silence at the provider; the app should answer 504 within the short deadline (30 s, with a fallback
     #    to `b`, which is also silent) — before the client gives up (40 s)
     t0 = time.perf_counter()
@@ -390,8 +411,13 @@ def ex10():
     c1 = sum(v for k, v in mock_responses().items() if k.startswith("cancelled"))
     expect(g1 <= g0 and c1 > c0, f"4 s after the client disconnected the mock is still generating ({g1} in flight, abandoned +{c1 - c0})"
                                  " — the app does not cancel the call")
-    # c) long calls are not retried by the SDK (configuration from /diag) — at 60–300 s a retry = a cost of ×2–3
-    long_client = httpx2.get(APP + "/diag", timeout=5).json()["clients"]["long"]
+    if ping_probe.ident:
+        ping_probe.join()
+    mock_reset()
+    st_ping = ping_result.get("status", 0)
+    expect(st_ping == 200 or not ping_probe.ident, f"a long call with pings and 70 s without a token: status {st_ping or 'no response'} — the read timeout "
+                           "counts to the whole response instead of measuring silence (stream the long calls)")
+    # d) long calls are not retried by the SDK (configuration from /diag) — at 60–300 s a retry = a cost of ×2–3
     expect(long_client["max_retries"] == 0, f"long client: max_retries={long_client['max_retries']} (timeout {long_client['timeout']}) — "
                                             "every timeout = another multi-minute generation")
     info = ""
@@ -402,7 +428,8 @@ def ex10():
 
 
 def ex11():
-    """Provider `a` hung (30 s TTFT), 2/s × 40 s: the circuit breaker opens — median < 12 s, < 60% of requests to `a`."""
+    """Provider `a` hung (30 s TTFT), 2/s × 40 s: the breaker opens (median < 12 s, < 60% of requests to `a`, all served),
+    and after `a` recovers the traffic comes back to it — also when the half-open probe was cancelled by its client."""
     require_app()
     mock_reset()
     try:
@@ -411,17 +438,39 @@ def ex11():
         w = traffic(claims("summary", 80), rps=2, timeout=90)
         time.sleep(1)
         delta_a = diff(a0, mock_responses("a"))
+        # `a` still hangs: we look for the half-open probe (the only request that waits) and abandon it after 4 s
+        url, t_end, probe_cancelled = f"{APP}/claims/7/summary", time.time() + 45, False
+        while time.time() < t_end and not probe_cancelled:
+            try:
+                httpx2.post(url, timeout=4)
+                time.sleep(1)
+            except httpx2.TimeoutException:
+                probe_cancelled = True
     finally:
         mock_reset()
+    back, t_end = False, time.time() + 40
+    while time.time() < t_end and not back:             # `a` works again: the next probe has to close the breaker
+        try:
+            r = httpx2.post(url, timeout=30)
+            back = r.status_code == 200 and r.json().get("provider") == "a"
+        except httpx2.TimeoutException:
+            pass
+        if not back:
+            time.sleep(1)
     calls_to_a = sum(delta_a.values())
+    ok = sum(1 for x in w if x["status"] == 200)
     p50 = pct([x["t"] for x in w], 50)
     expect(p50 < 12 and calls_to_a < 0.6 * len(w), f"median {p50:.1f} s, {calls_to_a}/{len(w)} went to `a` — every request "
                                                    "pays `a`'s timeout before `b` (no circuit breaker)")
-    return f"median {p50:.2f} s, to `a`: {calls_to_a}/{len(w)}"
+    expect(ok >= 0.95 * len(w), f"only {ok}/{len(w)} OK although `b` was healthy: {statuses(w)}")
+    expect(back, f"40 s after `a` recovered everything still goes to `b` (the probe was {'' if probe_cancelled else 'not '}"
+                 "cancelled by its client) — does the breaker give the probe slot back also on CancelledError?")
+    return f"median {p50:.2f} s, to `a`: {calls_to_a}/{len(w)}; after the outage the traffic came back to `a`"
 
 
 def ex12():
-    """30 long calls (15 s) fill their pool; the excess long calls get a fast 503; short ones wait < 1 s."""
+    """30 long calls (15 s) fill their pool; the excess long calls get a fast 503; short ones wait < 1 s —
+    also when a long call is waiting in the rate limiter for tokens; a burst of letters does not bypass the slots."""
     require_app()
 
     async def run():
@@ -442,7 +491,43 @@ def ex12():
     wait_msg = f"wait p99 {pct(waits, 99):.1f} s" if waits else "none got a response within 20 s (status 0 = client timeout)"
     expect(len(waits) == 20 and pct(waits, 99) < 1.0,
            f"short calls with 30 long ones: {statuses(short_calls)}, {wait_msg} — the long calls block the shared pool")
+    # the side door: a burst of letters has to stand in the same queue as the summaries
+    require_app()
+
+    async def letters():
+        async with httpx2.AsyncClient(limits=httpx2.Limits(max_connections=200)) as c:
+            t = [asyncio.create_task(_one(c, "POST", u, {"x-mock-ttft-ms": "2000", "x-mock-total-s": "0.1"}, 30))
+                 for u in claims("letter", 100)]
+            await asyncio.sleep(1.2)
+            st = (await c.get(MOCK + "/admin/stats")).json()
+            await asyncio.gather(*t)
+            return sum(st[p]["generating"] + st[p]["waiting"] for p in "ab")
+    n_letters = asyncio.run(letters())
+    expect(n_letters <= 40, f"100 letters at once → {n_letters} calls at the provider: /letter bypasses the slots, the queue limit "
+                            "and the cancellation (it calls the client directly, not through the pipeline)")
     expect(n503 > 0, "the excess long calls did not get a fast 503 — an unbounded queue / no wait budget")
+    # the second queue: the limiter. 6000 tokens/min: the first long call takes 4000, the second waits ~20 s for its own,
+    # and there are plenty of tokens for a short one (200)
+    require_app()
+
+    async def limiter_queue():
+        async with httpx2.AsyncClient() as c:
+            await _one(c, "POST", claims("summary", 1)[0], {}, 20)          # the app learns the limit from the headers
+            h = {"x-mock-total-s": "3", "x-mock-ttft-ms": "200"}
+            long_calls = [asyncio.create_task(_one(c, "POST", u, h, 6)) for u in claims("analysis", 2)]
+            await asyncio.sleep(1)
+            short = await _one(c, "POST", claims("summary", 1)[0], {}, 20)
+            await asyncio.gather(*long_calls)
+            return short
+    try:
+        mock("/admin/config", "PATCH", {"otpm": 6000}, provider="a")
+        s = asyncio.run(limiter_queue())
+    finally:
+        mock_reset()
+        traffic(claims("summary", 1), timeout=20)                           # the app learns that the limit is gone
+    expect(s["status"] == 200 and s["st"].get("wait", 99) < 1.0,
+           f"a short call with tokens available: status {s['status']}, {s['t']:.1f} s — it stands in the limiter queue behind "
+           "a long one (one FIFO for both classes)")
     info = ""
     p = os.path.join(REPO, "results", "ex12-mixed.json")
     if os.path.exists(p):
@@ -452,33 +537,39 @@ def ex12():
 
 
 def ex13():
-    """SSE stream: the first chunk reaches the client after < 30% of the whole response time."""
+    """SSE stream: the first chunk reaches the client after < 30% of the whole response time, and every stream is complete."""
     require_app()
 
     async def run():
         async with httpx2.AsyncClient() as c:
             async def one(n):
                 t0 = time.perf_counter()
-                first = None
+                first, body = None, b""
                 async with c.stream("POST", f"{APP}/claims/{n}/reply/stream", timeout=60) as r:
                     async for ch in r.aiter_bytes():
-                        if first is None and b"event: delta" in ch:
+                        body += ch
+                        if first is None and b"event: delta" in body:
                             first = time.perf_counter() - t0
-                return first, time.perf_counter() - t0
+                complete = b"event: end" in body and b"event: error" not in body
+                return first, time.perf_counter() - t0, complete
             return await asyncio.gather(*(one(random.randint(1, 20000)) for _ in range(5)))
     try:
         w = asyncio.run(run())
     except httpx2.TimeoutException:
         raise Fail("the stream sent nothing for 60 s (no slot or a hung provider)") from None
-    expect(all(a is not None for a, _ in w), "some streams did not contain a delta event")
+    expect(all(a is not None for a, _, _ in w), "some streams did not contain a delta event")
+    n_complete = sum(1 for *_, c in w if c)
+    expect(n_complete == len(w), f"only {n_complete}/{len(w)} streams reached `event: end` without `event: error` — "
+                                 "a fast first chunk of a broken response is not a success")
+    w = [(a, b) for a, b, _ in w]
     r = pct([a / b for a, b in w if a], 50)
     expect(r < 0.3, f"the first chunk after {pct([a for a, _ in w], 50):.2f} s with a total of {pct([b for _, b in w], 50):.2f} s"
                     f" ({r:.0%}) — the response is buffered before sending")
-    return f"client TTFT {pct([a for a, _ in w], 50):.2f} s / total {pct([b for _, b in w], 50):.2f} s"
+    return f"client TTFT {pct([a for a, _ in w], 50):.2f} s / total {pct([b for _, b in w], 50):.2f} s, {n_complete}/{len(w)} complete"
 
 
 def ex14():
-    """Queue metrics (lag, age of the oldest) on :8063; 60 tasks with `overload` — 0 errors, an empty queue."""
+    """Queue metrics (lag, age of the oldest) on :8063; 60 tasks with `overload` — the backlog is VISIBLE, 0 errors."""
     require_app()
     try:
         text = httpx2.get(WORKER_METRICS, timeout=5).text
@@ -491,24 +582,29 @@ def ex14():
         mock("/admin/profile/overload", "POST")
         ids = [httpx2.post(f"{APP}/claims/{i}/summary/async", timeout=10).json()["task"] for i in range(1, 61)]
         states: dict = {}
+        lag_max = 0.0
         t_end = time.time() + 120
         while time.time() < t_end:
+            for line in httpx2.get(WORKER_METRICS, timeout=5).text.splitlines():
+                if line.startswith("queue_lag "):
+                    lag_max = max(lag_max, float(line.split()[1]))
             states = {}
             for t in ids:
                 s = httpx2.get(f"{APP}/jobs/{t}", timeout=10).json()["state"]
                 states[s] = states.get(s, 0) + 1
             if states.get("pending_or_running", 0) == 0:
                 break
-            time.sleep(3)
+            time.sleep(1.5)
     finally:
         mock_reset()
     expect(states.get("pending_or_running", 0) == 0, f"after 120 s: {states} — is the worker running? (taskiq worker app.tasks:broker)")
     expect(states.get("error", 0) == 0, f"tasks: {states} — worker concurrency > provider capacity (529)")
-    return f"60 tasks: {states}"
+    expect(lag_max > 0, "60 tasks at once and queue_lag = 0 the whole time — the prefetch hides the backlog in the worker")
+    return f"60 tasks: {states}, queue_lag max {lag_max:.0f}"
 
 
 def ex15():
-    """50 concurrent identical FAQ questions (a new key) → exactly 1 LLM call."""
+    """50 concurrent identical FAQ questions (a new key) → exactly 1 LLM call; the first client leaving harms nobody."""
     require_app()
     q = f"does the policy cover water damage {uuid.uuid4().hex[:8]}"
     a0, b0 = mock_responses("a"), mock_responses("b")      # both: after ex. 11 traffic may go to `b` (breaker open)
@@ -519,14 +615,62 @@ def ex15():
     expect(n == 1, f"{n} LLM calls for 50 identical questions — cache stampede (no single-flight); "
                    f"responses: {statuses(w)}")
     expect(all(x["status"] == 200 for x in w), f"1 LLM call, but not everyone got a response: {statuses(w)}")
-    return "50 questions → 1 LLM call"
+    # the first client gives up after 1.5 s of a 4-second computation; 20 others keep waiting for the same key
+    u = f"{APP}/faq?q=is hail damage covered {uuid.uuid4().hex[:8]}"
+
+    async def first_leaves():
+        async with httpx2.AsyncClient() as c:
+            h = {"x-mock-ttft-ms": "3500", "x-mock-total-s": "0.5"}
+            first = asyncio.create_task(_one(c, "GET", u, h, 1.5))
+            await asyncio.sleep(0.5)
+            rest = await asyncio.gather(*(_one(c, "GET", u, h, 30) for _ in range(20)))
+            await first
+            return rest
+    a0, b0 = mock_responses("a"), mock_responses("b")
+    rest = asyncio.run(first_leaves())
+    n = diff(a0, mock_responses("a")).get("200", 0) + diff(b0, mock_responses("b")).get("200", 0)
+    expect(all(x["status"] == 200 for x in rest) and n == 1,
+           f"the first client left and the 20 others got {statuses(rest)} with {n} finished LLM calls — the shared computation "
+           "belongs to the first request (its disconnect cancels everyone's work)")
+    return "50 questions → 1 LLM call; the first client left → the others still got the answer"
 
 
 def ex16():
-    """Batch: a single request < 1.2 s (the window does not dominate), with 30 concurrent the batch is > 1 and ≤ 32."""
+    """Several LLM calls, one budget: independent steps in parallel, a slow optional step → a partial reply in time,
+    a slow required step → a fast 504 with no wasted reply generation."""
     require_app()
-    single_times = [traffic(claims("priority", 1), timeout=30)[0]["t"] for _ in range(3)]
-    w = traffic(claims("priority", 30), timeout=60)
+    mock_reset()
+    h = {"x-mock-ttft-ms": "1500", "x-mock-total-s": "0.1"}                   # every step 1.6 s: 3 in a row = 4.8, 2 levels = 3.2
+    w = traffic(claims("case", 5), headers=h, timeout=40)
+    ok = [x for x in w if x["status"] == 200 and x["json"].get("reply") and x["json"].get("summary") and x["json"].get("category")]
+    expect(len(ok) == len(w), f"healthy provider: only {len(ok)}/{len(w)} complete replies: {statuses(w)}")
+    t = pct([x["t"] for x in w], 50)
+    expect(t < 4.2, f"three steps of 1.6 s take {t:.1f} s — classification and summary do not depend on each other, "
+                    "but run one after another")
+    x = traffic([u + "?slow=classification&slow_s=20" for u in claims("case", 1)], timeout=70)[0]
+    expect(x["status"] == 200 and x["t"] < 8 and x["json"].get("reply") and x["json"].get("category") is None and x["json"].get("partial"),
+           f"slow OPTIONAL step: status {x['status']} after {x['t']:.1f} s — expected a partial reply within the 8 s budget")
+    g0 = mock("/admin/stats")["a"]["responses"].get("200", 0)
+    x = traffic([u + "?slow=summary&slow_s=20" for u in claims("case", 1)], timeout=70)[0]
+    expect(x["status"] == 504 and x["t"] < 9, f"slow REQUIRED step: status {x['status']} after {x['t']:.1f} s — "
+                                              "expected a 504 within the budget (one deadline for the whole request)")
+    time.sleep(2)
+    st = mock("/admin/stats")
+    expect(st["a"]["generating"] + st["b"]["generating"] == 0, "2 s after the 504 the provider is still generating — steps outlive the request")
+    expect(st["a"]["responses"].get("200", 0) - g0 <= 1, "after the summary failed the reply was generated anyway")
+    return f"3 steps in {t:.1f} s; slow optional step → a partial reply; slow required step → 504 after {x['t']:.1f} s, nothing left running"
+
+
+def ex16b():
+    """Optional: batch — a single request < 1.2 s (the window does not dominate), with 30 concurrent the batch is > 1 and
+    ≤ 32, everyone gets an answer about THEIR claim."""
+    require_app()
+    single = [traffic(claims("priority", 1), timeout=30)[0] for _ in range(3)]
+    single_times = [x["t"] for x in single]
+    w = traffic(claims("priority", 30, start=101), timeout=60)
+    expect(all(x["status"] == 200 for x in single + w), f"not everyone got an answer: {statuses(single + w)}")
+    ids = [int(x["json"]["claim"].rsplit("/", 1)[1]) for x in w]
+    expect(ids == list(range(101, 131)), "the answers are assigned to the wrong claims")
     sizes = [x["json"]["batch_size"] for x in w if x["status"] == 200 and x["json"]]
     expect(pct(single_times, 50) < 1.2, f"a single request waits {pct(single_times, 50):.2f} s — the batch window dominates latency")
     expect(sizes and 1 < max(sizes) <= 32, f"batch sizes with 30 concurrent: max {max(sizes) if sizes else None}")
@@ -534,15 +678,14 @@ def ex16():
 
 
 def ex17():
-    """The mock vs real Claude comparison saved (scripts/compare_with_claude.py)."""
+    """The calibration measurement saved with raw samples (scripts/compare_with_claude.py); the claude section is optional."""
     r = result_file("ex17-comparison")
-    if r is None:
-        if not os.environ.get("ANTHROPIC_API_KEY"):
-            raise Skip("no results/ex17-comparison.json and no ANTHROPIC_API_KEY — the exercise needs a key (cost < $0.05)")
-        raise Fail("no results/ex17-comparison.json — run: python scripts/compare_with_claude.py")
-    if "claude" not in r and not os.environ.get("ANTHROPIC_API_KEY"):
-        raise Skip("results/ex17-comparison.json from the --mock-only mode (no claude section) — the Claude part is optional")
-    expect("claude" in r and "mock" in r, "the file does not contain the claude and mock sections")
+    expect(r is not None, "no results/ex17-comparison.json — run: python scripts/compare_with_claude.py --mock-only (free)")
+    tasks = (r.get("mock") or {}).get("tasks") or {}
+    expect(tasks and all(t.get("samples") for t in tasks.values()), "no raw samples per task in the mock section — run the script again")
+    if "claude" not in r:
+        n = {k: len(t["samples"]) for k, t in tasks.items()}
+        return f"local part done (samples: {n}); the paid claude section is optional"
     return f"TTFT p50: claude {r['claude'].get('ttft_p50_s')} s, mock {r['mock'].get('ttft_p50_s')} s"
 
 
@@ -566,6 +709,7 @@ def ex18():
 
 
 EXERCISES = {f"{i:02d}": globals()[f"ex{i:02d}"] for i in range(1, 19)}
+OPTIONAL = {"16b": ex16b}          # outside --all: python check.py ex16b
 
 
 def main() -> int:
@@ -573,10 +717,11 @@ def main() -> int:
     if not args or args == ["-h"] or args == ["--help"]:
         print(__doc__)
         return 0
-    selected = list(EXERCISES) if "--all" in args else [a.lower().removeprefix("ex").zfill(2) for a in args]
+    selected = list(EXERCISES) if "--all" in args else []
+    selected += [a.lower().removeprefix("ex").zfill(2) for a in args if a != "--all"]
     failed = 0
     for num in selected:
-        f = EXERCISES.get(num)
+        f = EXERCISES.get(num) or OPTIONAL.get(num)
         if f is None:
             print(f"?? unknown exercise {num}")
             failed += 1

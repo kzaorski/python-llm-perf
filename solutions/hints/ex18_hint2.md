@@ -1,9 +1,13 @@
 # Ex. 18 — hint 2 (where to look)
 
-- Summaries: `max by (request_class) (llm_inflight)` vs `max(mock_llm_generating)`; slot wait p50; `rejected`
-  outcomes. How many slots does the app have, and is the provider busy?
-- Stream: `app_stream_first_chunk_seconds` vs `llm_ttft_seconds`; `python scripts/stream_ttft.py -n 20 -c 5`.
-- FAQ: `sum by (outcome) (increase(app_cache_total[5m]))` — how many misses for 5 questions with a 30 s TTL?
-- Analyses: `sum by (phase) (increase(mock_llm_cancelled_total[10m]))` and `mock_llm_generating` AFTER the traffic
-  ends.
-- Exclusions: HTTP attempts per request (`llm_http_attempts_total`), 429/529 at the mock, event loop lag.
+- Which endpoint loses its time **before** the LLM call (`llm_queue_wait_seconds`), and is any slot free at that moment
+  (`llm_inflight` — is the line flat)? Is the provider busy?
+- The stream: compare when the provider sent the first token (`llm_ttft_seconds{request_class="short"}`) with when the application sent the
+  first chunk (`app_stream_first_chunk_seconds`). As a customer: `curl -N`, `python scripts/stream_ttft.py -n 20 -c 5`.
+- FAQ: 5 questions and a TTL of 30 s — how many LLM calls should there be in 4 minutes, and how many are there
+  (`app_cache_total`)?
+- After the inflow has ended: which class of requests still holds slots, and is anybody waiting for the result?
+- `final-b`: how long does **one** request take when nobody else is asking? How many responses per second do 32 busy slots give? And open the
+  trace of a request that ended with `{span.app.outcome="provider_timeout"}`: what exactly timed out, and after how many seconds?
+- Exclusions: HTTP attempts per request (`llm_http_attempts_total`), the statuses of the provider (`llm_http_responses_total`),
+  the event loop lag.

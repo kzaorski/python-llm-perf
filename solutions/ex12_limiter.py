@@ -3,7 +3,8 @@
 Ex. 01 — ✅ the slot wait time in the trace (llm.queue_wait span, llm.queue.wait_ms attribute) and in the metrics.
 Ex. 06 — ✅ pool size from Little's law (F3: it was 4).
 Ex. 08 — ✅ a rate limiter from the anthropic-ratelimit-* headers and retry-after (F4).
-Ex. 12 — ✅ separate pools for the short and long classes (F18).
+Ex. 12 — ✅ separate pools for the short and long classes (F18) — and separate queues in the rate limiter;
+         one wait budget covers BOTH stages (the semaphore and the limiter).
 
 `slot()` is used by app/pipeline.py:
     async with limiter.slot(request_class, max_tokens, max_wait):
@@ -40,28 +41,33 @@ def semaphore(request_class: str) -> asyncio.Semaphore:
 
 @asynccontextmanager
 async def slot(request_class: str, max_tokens: int, max_wait: float | None = None):
-    """Takes an LLM slot for the class; `max_wait` (s) — after that time Rejected (ex. 12)."""
+    """Takes an LLM slot for the class; `max_wait` (s) — after that time Rejected (ex. 12).
+
+    The budget covers the whole wait: for the semaphore AND for the provider limiter. If it covered only the semaphore,
+    a request with a free slot could still wait for tokens for minutes, although it was promised a fast 503.
+    """
     st = state.STATE[request_class]
     sem = semaphore(request_class)
     tok = st.start_waiting()
     t0 = time.perf_counter()
     t0_ns = time.time_ns()
+    t_slot = None
     try:
-        if max_wait is None:
+        async with asyncio.timeout(max_wait):          # None = no limit
             await sem.acquire()
-        else:
+            t_slot = time.perf_counter()
             try:
-                await asyncio.wait_for(sem.acquire(), max_wait)
-            except TimeoutError:
-                raise Rejected("slot_wait_timeout", retry_after=max_wait) from None
-        try:
-            await pace(request_class, max_tokens)
-        except BaseException:
-            sem.release()
-            raise
+                await pace(request_class, max_tokens)
+            except BaseException:
+                sem.release()
+                raise
+    except TimeoutError:
+        # the reason tells you what to fix: too few slots or an exhausted provider limit
+        raise Rejected("slot_wait_timeout" if t_slot is None else "limit_wait_timeout", retry_after=max_wait) from None
     finally:
         st.stop_waiting(tok)
     wait = time.perf_counter() - t0
+    trace.get_current_span().set_attribute("llm.queue.limiter_ms", round((time.perf_counter() - t_slot) * 1000, 1))
     # ex. 01: the wait time is visible in the trace and in the metrics.
     # We create the wait span WITHOUT activating it (start_span, not start_as_current_span): it is a sibling
     # of the `llm.call` span, not its parent — otherwise the call would look like part of the wait.
@@ -120,7 +126,11 @@ class Bucket:
 _REQUESTS = Bucket()        # requests / min (RPM)
 _OUTPUT_TOKENS = Bucket()   # output tokens / min (OTPM) — the provider reserves max_tokens at the start
 _paused_until = 0.0         # after a 429: everyone waits until retry-after
-_order = asyncio.Lock()     # FIFO: whoever waited first gets the token first
+# FIFO within a class. One queue for everyone would be head-of-line blocking again (F18), one level lower: a long call
+# waiting for 4000 tokens would hold up a short one that needs 200 and could go right away.
+# The price: under a steady stream of short calls the long ones may not collect their tokens — they get a 503 after
+# their wait budget (a visible decision), and their place is in the task queue (ex. 14).
+_order = {"short": asyncio.Lock(), "long": asyncio.Lock()}
 
 
 async def pace(request_class: str, max_tokens: int) -> None:
@@ -130,7 +140,7 @@ async def pace(request_class: str, max_tokens: int) -> None:
     is held by the slot pool anyway). We do not wait for a "probe": a non-streaming response carries the headers only
     after the whole generation, so waiting for it would stall the start of every process (measured: +2.1 s).
     """
-    async with _order:
+    async with _order[request_class]:
         while True:
             wait_s = max(_paused_until - time.monotonic(), _REQUESTS.time_until(1), _OUTPUT_TOKENS.time_until(max_tokens))
             if wait_s <= 0:

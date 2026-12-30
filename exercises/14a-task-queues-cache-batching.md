@@ -98,6 +98,26 @@ raises the threshold so high that it never fires.
 
 ---
 
+## At-least-once: what happens when a worker dies
+
+**Definition.** The broker removes a task from `pending` only when the worker acknowledges it. A task delivered to a
+worker that died stays in `pending`; after `idle_timeout` (taskiq-redis: 600 s by default) another worker may
+take it over. A task can therefore run **more than once** — "exactly once" does not exist here.
+
+**Intuition.** A courier took a parcel and disappeared. After an agreed time the shop sends a second one — and sometimes
+both arrive.
+
+**Why it matters.** With minute-long LLM tasks the value of `idle_timeout` is a real decision: shorter than the longest
+healthy task → the task is executed twice in parallel (double cost); much longer → a lost task waits for an hour. The
+order is: the deadline inside the task < `idle_timeout`. And the effect has to be repeatable: the result under a key
+derived from the claim, not "append another letter".
+
+**Common mistake.** Watching only `lag`. Abandoned tasks have already been delivered, so `lag` = 0 — you see them only in
+`pending` and in the age of the oldest pending one. In the version used here (taskiq-redis 1.2.4) the worker looks for
+abandoned tasks only after receiving a new one: in a quiet hour they can wait far longer than `idle_timeout` (ex. 14).
+
+---
+
 ## Prefetch hides the queue
 
 **Definition.** **Prefetch** — the worker pulls more tasks from the broker than it is currently
@@ -146,8 +166,9 @@ question is supposed to get the same answer.
 **Definition.** A **cache stampede** (thundering herd) — a key expires (or does not exist yet), and N
 concurrent requests for the same key all see a miss and **each** calls the LLM: N calls instead of one,
 in a wave every TTL. **Single-flight** — only the first request computes the result, the others **wait
-for its result** (within a process: a shared `asyncio.Future` per key; across processes: a Redis lock
-`SET key NX PX time`, 30 s in the course solution — longer than the deadline of short calls).
+for its result** (within a process: a shared `asyncio.Task` per key; across processes: a Redis lock
+`SET key owner NX PX time`, 45 s in the course solution — longer than the wait budget plus the deadline of
+the short calls, 5 + 30 s).
 
 **Intuition.** On the news that "we're out of coffee", ten people go to the store at once.
 Single-flight: one goes, the rest wait for them by the coffee machine.
@@ -155,12 +176,44 @@ Single-flight: one goes, the rest wait for them by the coffee machine.
 **Why it matters.** Ex. 15: 50 concurrent identical questions — **50** LLM calls, p99 4.6 s → with
 single-flight **1** call (49 "shared"), p99 1.32 s. In the final, the stampede compounds with other
 flaws: with 4 slots (a pool that is too small) the request that computes the result waits longer for a
-slot, so the "miss" window lasts longer and there are **290** misses instead of ~40. A queue in front of
+slot, so the "miss" window lasts longer and there are **~280** misses instead of ~40. A queue in front of
 the LLM lengthens the stampede — two flaws multiply instead of adding up.
 
-**Common mistake.** Single-flight without a time limit. When the only computing request hangs or is
-cancelled, everyone waiting hangs along with it — the lock must expire, and the leader's error must reach
-the waiters (or one of them takes over the computation).
+**Common mistake.** The first request computes the result inside its own handler. When its client
+disconnects, the cancellation takes away the answer of everyone else who was waiting. The shared work has to
+be a task that belongs to nobody, with a deadline of its own; an error of the provider reaches all the
+waiters, the departure of one client reaches no one. And the lock must expire, otherwise the death of a
+process blocks the key.
+
+---
+
+## Two different caches: answers and prompt prefixes
+
+**Definition.** The cache from ex. 15 stores **our answers**: a hit means no call at all. **Prompt caching** at
+the provider stores the processed **beginning of the prompt** (system instructions, documents, examples). The call
+still happens and the model still generates a new answer — only the repeated prefix is read more cheaply and faster.
+
+**Intuition.** The first is a board with ready answers. The second is a clerk who does not have to read
+the same thick rulebook again for every customer.
+
+**Why it matters.** They answer different questions, and you can use both:
+
+| | answer cache (Redis, ours) | prompt cache (provider) |
+|---|---|---|
+| when it helps | the same question again | a different question, the same long beginning |
+| what disappears | the whole call: a slot, RPM, tokens, cost | most of the input cost and part of the TTFT |
+| what stays | freshness and correctness are your problem | the slot, RPM, OTPM, the generation time |
+| where you see a hit | `app_cache_total{outcome="hit"}` | `usage.cache_read_input_tokens` |
+
+In the Claude API you mark the end of the shared prefix with `cache_control`. Checked in the documentation
+(2026-12): a write costs 1.25 × the input price (5 min TTL), a read 0.1 × on most models, so the second use
+within 5 minutes already pays off; the prefix must have at least 512 tokens for Haiku 5.5 (more for some other
+models) — a shorter one is silently not cached. Cached reads do not count toward ITPM on most models. Our
+prompts have ~130 tokens, so in this course prompt caching would change nothing — check your own prompts.
+
+**Common mistake.** A date, a customer number or a random identifier at the **beginning** of the prompt:
+the prefix differs in every request and there are no hits. What is constant goes first, what changes goes
+last; then look at `cache_read_input_tokens` — zero means that the cache is not working.
 
 ---
 
@@ -184,7 +237,7 @@ that is too big takes longer (more stops), and when it breaks down, the whole th
 
 **Why it matters.** Batching reduces the number of **requests** to the provider (the RPM limit,
 per-call overhead), but it does not reduce the number of **tokens** to process (ITPM/OTPM) — and it
-lengthens a single call. Ex. 16, a 2 s window and a batch of up to 100 (the skeleton):
+lengthens a single call. Ex. 16b, a 2 s window and a batch of up to 100 (the skeleton):
 - a single request under low traffic: **2.78 s** (it waits the whole window);
 - 30 requests/s: 30 × 2 s ≈ **60** requests in a batch, 5 calls, p99 4.5 s.
 
@@ -204,9 +257,9 @@ token limit is consumed more evenly.
 
 ```
             ┌─ cache (TTL, key) ── hit ──► answer without the LLM: λ_provider = (1−h)·λ        [ex. 15]
- request ───┤    miss ──► single-flight (a Future in the process + SET NX PX across processes)
+ request ───┤    miss ──► single-flight (a shared task in the process + SET NX PX across processes)
             │              (without it: N misses → N calls; a longer wait for a slot = a bigger stampede)
-            ├─ batching: window ∧ size → batch ≈ min(λ·window, max); +≤ window of latency;     [ex. 16]
+            ├─ batching: window ∧ size → batch ≈ min(λ·window, max); +≤ window of latency;     [ex. 16b]
             │              fewer requests (RPM), the same tokens (ITPM/OTPM), a 429 = the whole batch
             └─ task queue (taskiq + Redis Streams) → worker: L = workers × max-async-tasks      [ex. 14]
                    metrics: lag (the real queue) · pending (≈ concurrency) · age of the oldest (SLO)

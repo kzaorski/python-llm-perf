@@ -22,9 +22,9 @@ the stream is buffered, and fix it. Along the way: why k6 does not see it.
   `StreamingResponse` sends the headers right away, so k6 shows a few ms regardless of buffering.
   Measure the first chunk: the application metric `app_stream_first_chunk_seconds` or a client that reads
   the stream (`scripts/stream_ttft.py`).
-- **Disconnect in the middle of a stream** — Starlette (ASGI ≥ 2.4) will not stop the generator when the
-  client disappears; you have to check `request.is_disconnected()` from time to time, otherwise the
-  generation runs to the end (as in ex. 10).
+- **Disconnect in the middle of a stream** — with uvicorn 0.54 Starlette cancels the generator when the client
+  disappears; with a server that reports ASGI ≥ 2.4 it does not, and the generation runs to the end (as in
+  ex. 10). Check `request.is_disconnected()` from time to time and do not depend on the server.
 
 ## Steps
 1. State after ex. 12, application on 8060. See the stream "with the naked eye" (`-N` turns off curl's

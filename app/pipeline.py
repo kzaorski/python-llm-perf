@@ -84,6 +84,8 @@ async def execute(request: Request | None, z: LLMJob) -> LLMResult:
                 timings["llm"] = time.perf_counter() - t1
                 telemetry.record(telemetry.H_CALL, timings["llm"], request_class=z.request_class, provider=provider,
                                  outcome=llm_outcome)
+            telemetry.record(telemetry.C_TOKENS, w.input_tokens, kind="input", endpoint=z.endpoint)
+            telemetry.record(telemetry.C_TOKENS, w.output_tokens, kind="output", endpoint=z.endpoint)
             if w.ttft_s is not None:
                 timings["ttft"] = w.ttft_s
                 telemetry.record(telemetry.H_TTFT, w.ttft_s, request_class=z.request_class)

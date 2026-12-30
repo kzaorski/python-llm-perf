@@ -8,6 +8,8 @@
 Running the copy (e.g. on port 8060, when your app is stopped):
     uvicorn --app-dir .run/after-12 app.main:app --port 8060
 
+The base is the frozen skeleton in solutions/base/ (NOT your app/): your progress must not leak into an
+incident, otherwise the flaws you have already fixed would silently disappear from it.
 For each module we take the LATEST cumulative solution numbered ≤ NN (e.g. limiter: ex01 → ex06 →
 ex08 → ex12). `--flaws` rolls the given modules back to the version from before the exercise that removes that flaw.
 Used by: smoke.sh (the `check.py --all` regression on solutions) and incident.sh (the final).
@@ -21,6 +23,7 @@ import shutil
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BASE = os.path.join(REPO, "solutions", "base")     # a frozen copy of app/ + gunicorn.conf.py from the course release
 
 # solution module → file in the app
 MODULES = {
@@ -28,7 +31,7 @@ MODULES = {
     "retries": "app/llm/retries.py", "fallback": "app/llm/fallback.py",
     "overload": "app/overload.py", "classification": "app/classification.py", "templates": "app/templates.py",
     "stream": "app/stream.py", "tasks": "app/tasks.py", "queue_metrics": "app/queue_metrics.py",
-    "cache": "app/cache.py", "batch": "app/batch.py", "gunicorn": "gunicorn.conf.py",
+    "cache": "app/cache.py", "batch": "app/batch.py", "case": "app/case.py", "gunicorn": "gunicorn.conf.py",
 }
 # flaw → (module, the exercise that removes it)
 FLAWS = {
@@ -36,7 +39,7 @@ FLAWS = {
     "F5": ("retries", 9), "F6": ("client", 10), "F7": ("overload", 12), "F8": ("overload", 12),
     "F9": ("stream", 13), "F10": ("cache", 15), "F11": ("batch", 16), "F12": ("fallback", 11),
     "F13": ("gunicorn", 7), "F15": ("tasks", 14), "F16": ("call", 10), "F17": ("client", 10),
-    "F18": ("limiter", 12),
+    "F18": ("limiter", 12), "F19": ("case", 16), "F20": ("templates", 12),
 }
 # flaws whose fix changes more than one module: additional modules rolled back together with the main one
 # (F5: ex. 09 also changes client.py — `max_retries=0`; without it a rolled-back F5 does not multiply attempts through the SDK)
@@ -54,7 +57,7 @@ def solutions() -> dict[str, list[tuple[int, str]]]:
 
 
 def plan(after: int, flaws: list[str]) -> dict[str, str | None]:
-    """module → solution file (None = the version from app/ stays, i.e. the skeleton)."""
+    """module → solution file (None = the skeleton version from solutions/base/ stays)."""
     sols = solutions()
     limit = {m: after for m in MODULES}
     for w in flaws:
@@ -72,9 +75,9 @@ def build(after: int, flaws: list[str], target: str) -> dict:
     if os.path.exists(target):
         shutil.rmtree(target)
     os.makedirs(target)
-    shutil.copytree(os.path.join(REPO, "app"), os.path.join(target, "app"),
+    shutil.copytree(os.path.join(BASE, "app"), os.path.join(target, "app"),
                     ignore=shutil.ignore_patterns("__pycache__"))
-    shutil.copy(os.path.join(REPO, "gunicorn.conf.py"), os.path.join(target, "gunicorn.conf.py"))
+    shutil.copy(os.path.join(BASE, "gunicorn.conf.py"), os.path.join(target, "gunicorn.conf.py"))
     os.symlink(os.path.join(REPO, "data"), os.path.join(target, "data"))
     p = plan(after, flaws)
     for mod, file in p.items():
@@ -96,7 +99,7 @@ def main() -> None:
     target = a.target or os.path.join(REPO, ".run", f"after-{a.after:02d}" + ("-" + "-".join(flaws) if flaws else ""))
     p = build(a.after, flaws, target)
     for mod, file in p.items():
-        print(f"  {MODULES[mod]:24s} ← {file or '(skeleton from app/)'}")
+        print(f"  {MODULES[mod]:24s} ← {file or '(skeleton)'}")
     print(target)
 
 

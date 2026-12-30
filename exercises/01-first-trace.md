@@ -35,6 +35,7 @@ and Prometheus has a waiting-time histogram. Every later exercise builds on this
 ## Steps
 1. **Stack and environment** (once for the whole course):
    ```bash
+   docker compose build mock-llm                     # the local mock LLM image (not on Docker Hub)
    docker compose up -d --wait                       # lgtm, redis, mock-llm (project llmperf)
    python -m venv .venv && .venv/bin/pip install -r requirements.txt
    source .venv/bin/activate

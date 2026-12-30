@@ -41,7 +41,7 @@ will differ in the details — what matters is the direction and the order of ma
    most one call is in flight at a time regardless of the number of slots.
 2. All endpoints share one event loop. When it stands still (a blocking socket read in the classification
    handler), no other coroutine — summary, `/health`, `/diag/ping` — gets any time.
-3. A process serves ~1 call/s, so ~6–8 processes (with headroom for the tail). Why it is a bad fix: every
+3. A classification takes ~0.5 s, so a blocked process serves ~2 calls/s; for 6/s that is 3 processes, 4–5 with headroom. Why it is a bad fix: every
    process has its own memory, its own client and limits, and the mechanism (process = 1 request) stays — with
    minute-long calls you would need hundreds of processes.
 
@@ -78,9 +78,11 @@ will differ in the details — what matters is the direction and the order of ma
    Measure the wait per process (`service_instance_id`) or leave headroom in the slots.
 
 ## Ex. 08 — provider limits
-1. The provider reserves OTPM according to `max_tokens` at the moment it accepts the request (it does not know
-   the length of the response), so the limiter on our side has to count the same way — otherwise it will send
-   too much and get a 429.
+1. Before the call nobody knows the length of the response, so `max_tokens` is the only safe estimate: it never sends
+   too much. The price: with responses at 20% of `max_tokens` you use about 1/5 of the OTPM you pay for. The remedy: after
+   the response return the difference to the bucket (`usage.output_tokens` is known then), or reserve a measured
+   percentile instead of the maximum and accept a rare 429. (The mock reserves `max_tokens` too, so here both sides
+   agree; the real API does not.)
 2. Each process thinks it has the whole limit — together they send ~2× too much. The `*-remaining` headers are
    the shared account state at the provider: correcting the bucket downward to `remaining` synchronizes the
    processes (with a delay of one response). The full solution: a shared limiter (e.g. in Redis).
@@ -88,10 +90,13 @@ will differ in the details — what matters is the direction and the order of ma
    keep sending, each will get a 429 (and be retried) — traffic grows and the limit takes longer to renew.
 
 ## Ex. 09 — retry storm
-1. After the fix, failed requests end quickly with an error instead of "winning" on the third or ninth attempt
-   against an overloaded provider. There are 7% fewer successes, but the traffic to the provider dropped from
-   3.65 to 1.20 attempts/request — the provider recovers from the overload faster, and in a real system so do
-   the provider's other customers.
+1. For contract A ("80% end with a 200, whenever") it is a loss: 85.1% → 81.6%, and in another pair of runs 81.5% →
+   76%. One run is not enough to say that you meet the threshold — the difference between runs is as large as the margin.
+   For contract B ("a 200 within 4 s") it is a gain: 74.6% → 81.6%, because the successes won on the third or ninth
+   attempt came too late anyway. So: B — deploy; A — deploy only together with something that gives capacity back. How to win the
+   successes back without nine attempts: fewer slots (send at most as much as the provider takes: 8 + a short queue, ex. 6), a
+   queue on our side instead of a 529 (ex. 12), and for a nightly report the task queue (ex. 14), where a retry a minute later is
+   free. What the provider sees also counts: 3.13 → 1.20 attempts per request means it leaves the overload sooner.
 2. ±10% around the same delay leaves clients synchronized — they come back in a wave at almost the same moment
    and overload it again. Full jitter spreads the returns evenly across the whole window.
 3. In the application: it knows the retry budget, the deadline (ex. 10) and the request class, and it has the
@@ -118,7 +123,11 @@ will differ in the details — what matters is the direction and the order of ma
 2. All requests would pay `a`'s timeout again if `a` is still down, and if it is just getting back up — it
    would immediately receive the full traffic and fall over again (the breaker oscillates). A single probe is
    a cheap test.
-3. A `PoolTimeout` (pool < semaphore) looks like a failure of `a` (`APITimeoutError`). Without a breaker: every
+3. On what is left of the deadline (330 s for the long class) and on who pays: the tokens of the broken generation are
+   already on the bill, and starting over costs the same again. With 3 of 5.5 minutes used, a 2–4 min analysis has no chance
+   to finish — an error now is better than an error in 2.5 minutes. The rule: a fallback only when the remaining time covers
+   a typical duration; for analyses rather a retry through the task queue (ex. 14).
+4. A `PoolTimeout` (pool < semaphore) looks like a failure of `a` (`APITimeoutError`). Without a breaker: every
    request waits for the pool timeout and quietly goes to `b`. With a breaker: after 5 such "failures" `a` is
    cut off for 30 s — all traffic goes to `b`, although `a` is healthy. Takeaway: first remove the cause (the
    pool), and have the breaker count only provider errors, not your own limits.
@@ -153,21 +162,40 @@ will differ in the details — what matters is the direction and the order of ma
 2. The first worker will fetch (prefetch) up to 100 entries: `pending` in its group is almost equal to the number of tasks, the second
    one is idle. The last task finishes when the first has worked through its entire pool — the time of a single worker,
    and `lag` = 0, so autoscaling on lag will not work.
-3. On the age of the oldest undelivered task (e.g. > 60 s for 5 min — according to the promise made to the customer). Queue length
+3. When the interactive contract is violated because of it: the worker draws from the same provider capacity (in my run 2 × 4 → the
+   API fell from 100% to 76% within the SLO, while 150/150 tasks were `done`). Next to each other: the share of API requests
+   within the SLO (or the provider's 529) and the age of the oldest task. Tasks can wait, a customer on the line cannot —
+   but the split of the capacity should be decided before the incident, not during it.
+4. With 60 s a healthy 5-minute task is considered abandoned and another worker starts it again — a multiple cost and possibly a
+   multiple effect (in my test: `TASKS_IDLE_S=3`, 7 tasks, one of them lasting 11 s → 10 generations at the provider). With 3600 s a task whose worker really died waits up to an hour. So: a deadline inside the task (e.g. 330 s) and
+   `idle_timeout` a bit above it (e.g. 400 s), plus idempotency, because a duplicate can happen anyway.
+5. On the age of the oldest undelivered task (e.g. > 60 s for 5 min — according to the promise made to the customer). Queue length
    says nothing without the service rate (1000 tasks of 10 ms is nothing, 50 of 4 min is an hour); age says directly how
    long the one who has been waiting the longest has waited.
 
 ## Ex. 15 — cache stampede
 1. Instead of 50 calls fighting for 32 slots (some waited for a slot) there is one call, and 49 wait only for
    its result — nobody stands in the queue for the semaphore, so p99 ≈ the time of one call.
-2. The `Future` dictionary lives in the memory of one process. The second gunicorn process has its own dictionary and its own miss,
+2. The dictionary of tasks lives in the memory of one process. The second gunicorn process has its own dictionary and its own miss,
    so with N processes you get up to N calls. Across processes you need a shared point: a lock in Redis.
-3. The lock will expire, the next request will acquire it and start computing a second time (two calls). That is why the lock's TTL
-   > the call's deadline (the solution: 30 s = the deadline of the short calls), and after expiry the waiters compute on their own.
+3. The lock will expire, another process will acquire it and start computing a second time (two calls). That is why the lock's TTL
+   is longer than the longest possible computation: the wait budget 5 s + the deadline 30 s < 45 s in the solution. And the first owner,
+   when it finishes late, must not delete the lock of the second one — hence the owner's identifier and compare-and-delete.
 
-## Ex. 16 — batching
+## Ex. 16 — several calls, one deadline
+1. Two steps at once instead of one, but for a shorter time. Slots = λ × the sum of the service times of all the calls: 3/s ×
+   (0.5 + 1.3 + 1.7) ≈ 10.5 — the same for the sequential and the parallel version. What changes is the peak per
+   request (2 instead of 1), so bursts are taller, not the average. A bigger change comes from cancellation: before it a slow
+   step held a slot for up to 30 s.
+2. They limit the pieces, not the whole: 5 s of waiting + 30 s of a call, three times in a row, is over 100 s in the worst case, and
+   no layer violates its own limit. Only a shared end time knows how much the previous steps have used.
+3. Formally the contract is met, but the product has become worse: 60% of customers get a poorer reply, and the classification is
+   probably down or too slow. An alert on the share of `partial` (e.g. > 20% for 10 minutes), next to the contract. A degradation
+   without a metric is an outage nobody hears about.
+
+## Ex. 16b — batching (optional)
 1. Good, because each of the 146 calls is small and short (batch ≤ 5), and a single request does not wait 2 s for the window —
-   latency dropped from 2.78 to 0.54 s, and the number of calls is still several times smaller than the number of requests. It would
+   latency dropped from 2.78 to 0.54 s, and there are still about half as many calls as requests (~300 → 146). It would
    be bad with a hard RPM limit (then the number of calls is the critical resource) or with a large shared
    system prompt whose cost you want to split across many claims.
 2. A batch of 100 needs ~100× the input tokens at once — with 20% of the limit left it gets a 429 (or waits in the limiter) as a whole,
@@ -181,6 +209,7 @@ will differ in the details — what matters is the direction and the order of ma
    measurement gives W and its distribution — the input to the capacity model; you practice behavior under load on the mock.
 2. The read timeout is meant to detect a failure, not the tail: a multiple of the longest observed silence (e.g. 5–10× → 5–15 s
    for the short calls, as in ex. 10). 1.2 s would cut off an ordinary tail in a worse hour and turn it into errors.
+   A maximum from eight samples is not the maximum of the distribution.
 3. W ≈ TTFT + 700 / rate: at 225 tok/s ~3.6 s, at 250 ~3.3 s, at 301 ~2.8 s. Slots = λ·W — a rate difference
    of ±20% is ±20% of slots at the same traffic.
 
@@ -189,8 +218,9 @@ will differ in the details — what matters is the direction and the order of ma
    underloaded (`mock_llm_generating` from the short requests ≈ 4) = too few slots; a correctly working queue limit
    produces 503s when the slots are running at the provider's full capacity. Show the team `llm_inflight` next to
    `mock_llm_generating`.
-2. `http_req_waiting` is the time to the response headers, and `StreamingResponse` sends them right away — the
-   buffer sits behind the headers. You have to measure the first chunk of the body.
+2. The time to the first visible text. "Complete within 8 s" says nothing about when the customer sees the first word — a buffered
+   stream can meet it. k6 did not show it, because `http_req_waiting` is the time to the response headers, and
+   `StreamingResponse` sends them right away — the buffer sits behind the headers. You have to measure the first chunk of the body.
 3. The owner of the provider account pays (tokens generated as wasted work), and so do the other clients (provider
    slots occupied). The number: `mock_llm_cancelled_total` = 0 despite requests abandoned by k6, and
    `mock_llm_generating` > 0 for another ~2 min after the traffic ends (in my run a drain of 125 s vs 32 s after

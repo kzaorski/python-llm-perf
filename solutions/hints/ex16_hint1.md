@@ -1,5 +1,5 @@
 # Ex. 16 — hint 1 (direction)
 
-Measure the two ends: one request when nobody else is asking (how long does it wait for the window?), and 30 at once (how big are the
-batches?). The window is the time you add to everyone under low traffic; the size is the limit on how many claims one call
-carries. Both parameters are in `app/batch.py` and require no new code.
+Two questions. Which step really needs the result of another one — and which only stands behind it in the code? And:
+who in this code knows how much time the customer has left? Each step knows its own limit; nobody knows the shared one.
+Then ask of every step: what do we do when it does not make it — can the reply exist without it?

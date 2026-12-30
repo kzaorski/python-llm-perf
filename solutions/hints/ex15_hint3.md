@@ -1,21 +1,23 @@
 # Ex. 15 — hint 3 (pseudocode)
 
 ```python
-v = await r.get(k)
-if v: return v, "hit"
-if k in _inflight: return await asyncio.shield(_inflight[k]), "shared"
-fut = loop.create_future(); _inflight[k] = fut
-try:
-    if await r.set(k + ":lock", "1", nx=True, px=LOCK_S * 1000):
-        try: v = await compute(q, request); await r.set(k, v, ex=TTL_S)
-        finally: await r.delete(k + ":lock")
-    else:
-        v = await wait_for_cache(k)        # or compute it yourself after the lock time
-    fut.set_result(v); return v, ...
-except BaseException as e:
-    if not fut.done(): fut.set_exception(e); fut.exception()
-    raise
-finally:
-    _inflight.pop(k, None)
+async def _compute_once(k, q, headers):              # runs as a task
+    while True:
+        if await r.set(k + ":lock", owner, nx=True, px=LOCK_S * 1000):
+            try:
+                if v := await r.get(k): return v     # somebody finished between our miss and our lock
+                v = await compute(q, headers); await r.set(k, v, ex=TTL_S); return v
+            finally: <delete the lock if the value is still owner>
+        await asyncio.sleep(0.05)
+        if v := await r.get(k): return v             # no value and no lock → the next lap takes over
+
+async def get_or_compute(k, q, request):
+    if v := await r.get(k): return v, "hit"
+    task = _inflight.get(k)
+    if task is None:
+        task = _inflight[k] = asyncio.create_task(_compute_once(k, q, …))
+        task.add_done_callback(lambda t: _inflight.pop(k, None))
+    return await asyncio.shield(task), ...
 ```
-`python check.py ex15` (50 questions → 1 call).
+`LOCK_S` > the wait budget + the deadline of the short calls (5 + 30 s). `python check.py ex15` (50 questions → 1 call;
+the first client leaves → the others get their answer).

@@ -8,6 +8,8 @@ Every 2 s it records: the app queue per class (waiting, in flight, age of the ol
 the mock state (generations in flight, the provider queue, the age of the oldest generation — GET /admin/stats).
 At the end: the backlog at the moment inflow ends (`--inflow-s`), the drain time after inflow ends,
 the mock response deltas by status (including abandoned `cancelled_*`) and the app outcomes by class.
+The bill: tokens counted by the mock (also of abandoned generations) × PRICE_IN / PRICE_OUT [$ per 1 million tokens],
+and — when the k6 script has contract_* metrics — the cost per 1000 results that met the contract (none = undefined).
 The k6 summary (rate, dropped_iterations, Server-Timing times) is written by k6 itself: results/<NAME>.json.
 """
 from __future__ import annotations
@@ -23,6 +25,7 @@ import urllib.request
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = os.environ.get("APP_URL_HOST", "http://127.0.0.1:8060")
+PRICE = {"input": float(os.environ.get("PRICE_IN", "0.10")), "output": float(os.environ.get("PRICE_OUT", "0.50"))}
 MOCK = os.environ.get("MOCK_URL_HOST", "http://127.0.0.1:8061")
 
 
@@ -55,6 +58,17 @@ def _diff(a: dict, b: dict) -> dict:
     return out
 
 
+def _contract(name: str) -> dict:
+    """contract_* rates from the k6 summary: how many of the requests sent met the contract."""
+    try:
+        with open(os.path.join(REPO, "results", f"{name}.json")) as f:
+            m = json.load(f)["metrics"]
+    except (OSError, ValueError, KeyError):
+        return {}
+    return {k: {"met": v["values"]["passes"], "of": v["values"]["passes"] + v["values"]["fails"],
+                "pct": round(100 * v["values"]["rate"], 1)} for k, v in m.items() if k.startswith("contract_")}
+
+
 def main() -> None:
     if "--" not in sys.argv:
         sys.exit(__doc__)
@@ -63,6 +77,7 @@ def main() -> None:
     ap.add_argument("name")
     ap.add_argument("--inflow-s", dest="inflow", type=float, default=None, help="traffic inflow time (end = t)")
     ap.add_argument("--profile", default=None, help="mock profile set before the test (POST /admin/profile)")
+    ap.add_argument("--brief", action="store_true", help="print only the contract, the bill and the drain")
     ap.add_argument("--drain-max-s", type=float, default=600)
     a = ap.parse_args(sys.argv[1:i])
     k6_args = sys.argv[i + 1:]
@@ -109,8 +124,16 @@ def main() -> None:
               "k6_rc": rc, "k6_duration_s": round(t_k6, 1), "inflow_s": a.inflow, "profile": a.profile,
               "mock_delta": {p: _diff(mock0.get(p, {}).get("responses", {}), mock1.get(p, {}).get("responses", {}))
                              for p in ("a", "b")},
+              "billed_tokens": {k: sum(_diff(mock0.get(p, {}).get("tokens", {}), mock1.get(p, {}).get("tokens", {})).get(k, 0)
+                                       for p in ("a", "b")) for k in ("input", "output")},
               "app_outcomes_delta": _diff(_app_outcomes(app0), _app_outcomes(app1)),
               "app_http_attempts": app1.get("http_attempts"), "samples": samples}
+    cost = sum(n * PRICE[k] / 1e6 for k, n in report["billed_tokens"].items())
+    report["cost_usd"] = round(cost, 5)
+    if contract := (_contract(a.name) if rc == 0 else {}):
+        met = sum(v["met"] for v in contract.values())
+        report["contract"] = contract
+        report["cost_per_1000_in_contract_usd"] = round(1000 * cost / met, 4) if met else None
     if a.inflow is not None:
         after = [p for p in samples if p["t"] >= a.inflow]
         if after:
@@ -128,6 +151,9 @@ def main() -> None:
     with open(file, "w") as f:
         json.dump(report, f, ensure_ascii=False, indent=1)
     summary = {k: v for k, v in report.items() if k != "samples"}
+    if a.brief:
+        summary = {k: report.get(k) for k in ("name", "contract", "cost_usd", "cost_per_1000_in_contract_usd",
+                                              "drain_after_inflow_end_s")}
     print(json.dumps(summary, ensure_ascii=False, indent=1))
     print("saved", file)
     sys.exit(rc)
