@@ -3,10 +3,10 @@
 Pojedyncze prośby o priorytet zbieramy we wsad i wysyłamy JEDNO wywołanie LLM dla wielu zgłoszeń:
 mniej żądań do dostawcy (limit RPM), wspólny narzut. Ceną jest czekanie na skompletowanie wsadu.
 
-Ćw. 16 (W11): okno 2 s i wsad do 100 zgłoszeń — przy małym ruchu każda prośba czeka pełne okno
+Ćw. 16b (W11): okno 2 s i wsad do 100 zgłoszeń — przy małym ruchu każda prośba czeka pełne okno
 (+2 s do latencji), a przy dużym jedno wywołanie niesie 100 zgłoszeń (wejście ~100× większe, długa
 generacja; przy limicie tokenów — 429 dla całego wsadu naraz).
-TODO ćw. 16: dobierz okno i rozmiar wsadu do ruchu i SLO (zmierz oba końce).
+TODO ćw. 16b: dobierz okno i rozmiar wsadu do ruchu i SLO (zmierz oba końce).
 """
 from __future__ import annotations
 
@@ -63,10 +63,10 @@ class Wsad:
                 if not fut.done():
                     fut.set_exception(e)
             return
-        for i, (n, fut, t_we) in enumerate(wsad):
+        for n, fut, t_we in wsad:
             if not fut.done():
                 fut.set_result({"zgloszenie": dane.zgloszenie(n)["id"],
-                                "priorytet": POZIOMY[(len(w.tekst) + n + i) % 3],
+                                "priorytet": POZIOMY[int(dane.zgloszenie(n)["kwota_szacowana_pln"]) % 3],   # atrapa zwraca losowe słowa
                                 "rozmiar_wsadu": len(wsad),
                                 "czekanie_na_wsad_ms": round((t_wys - t_we) * 1000, 1)})
 

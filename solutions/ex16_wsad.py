@@ -1,12 +1,12 @@
-"""[ROZWIĄZANIE ćw. 16 — kopiuj do app/wsad.py] Ocena priorytetu zgłoszeń wsadowo (batching) — endpoint POST /claims/{n}/priority.
+"""[ROZWIĄZANIE ćw. 16b — kopiuj do app/wsad.py] Ocena priorytetu zgłoszeń wsadowo (batching) — endpoint POST /claims/{n}/priority.
 
 Pojedyncze prośby o priorytet zbieramy we wsad i wysyłamy JEDNO wywołanie LLM dla wielu zgłoszeń:
 mniej żądań do dostawcy (limit RPM), wspólny narzut. Ceną jest czekanie na skompletowanie wsadu.
 
-Ćw. 16 (W11): okno 2 s i wsad do 100 zgłoszeń — przy małym ruchu każda prośba czeka pełne okno
+Ćw. 16b (W11): okno 2 s i wsad do 100 zgłoszeń — przy małym ruchu każda prośba czeka pełne okno
 (+2 s do latencji), a przy dużym jedno wywołanie niesie 100 zgłoszeń (wejście ~100× większe, długa
 generacja; przy limicie tokenów — 429 dla całego wsadu naraz).
-✅ ćw. 16: okno 50 ms, wsad ≤ 16 (zmierzone: patrz ćwiczenie).
+✅ ćw. 16b: okno 50 ms, wsad ≤ 16 (zmierzone: patrz ćwiczenie).
 """
 from __future__ import annotations
 
@@ -21,9 +21,9 @@ from .llm import Zadanie
 
 router = APIRouter()
 
-# ćw. 16 (W11) ✅: okno rzędu milisekund i mały wsad. Przy ruchu ~20 próśb/s okno 50 ms zbiera ~1–16
-# zgłoszeń (redukcja wywołań kilka–kilkanaście razy), a dokłada ≤ 50 ms zamiast 2 s. Wsad ≤ 16 trzyma
-# wejście (~16 × 80 tokenów) i generację (~16 × 6 tokenów) krótkie: jeden wolny wsad nie psuje ogona.
+# ćw. 16b (W11) ✅: okno rzędu milisekund i mały wsad. Przy ~20 żądaniach/s okno 50 ms zbiera ~1–16
+# zgłoszeń (przy 30/s ~2 razy mniej wywołań), a dokłada ≤ 50 ms zamiast 2 s. Wsad ≤ 16 utrzymuje
+# krótkie wejście (~16 × 80 tokenów) i generację (~16 × 6 tokenów): jeden wolny wsad nie psuje ogona.
 OKNO_S = float(os.environ.get("WSAD_OKNO_S", "0.05"))
 MAX_WSAD = int(os.environ.get("WSAD_MAX", "16"))
 POZIOMY = ("wysoki", "średni", "niski")
@@ -66,10 +66,10 @@ class Wsad:
                 if not fut.done():
                     fut.set_exception(e)
             return
-        for i, (n, fut, t_we) in enumerate(wsad):
+        for n, fut, t_we in wsad:
             if not fut.done():
                 fut.set_result({"zgloszenie": dane.zgloszenie(n)["id"],
-                                "priorytet": POZIOMY[(len(w.tekst) + n + i) % 3],
+                                "priorytet": POZIOMY[int(dane.zgloszenie(n)["kwota_szacowana_pln"]) % 3],   # atrapa zwraca losowe słowa
                                 "rozmiar_wsadu": len(wsad),
                                 "czekanie_na_wsad_ms": round((t_wys - t_we) * 1000, 1)})
 

@@ -1,0 +1,137 @@
+{
+ "opis": "Prawdziwy pomiar: claude-haiku-5-5, 2026-10-31, 8 sekwencyjnych wywołań strumieniem na zadanie, thinking wyłączone. Czasy w sekundach.",
+ "zadania": {
+  "klasyfikacja": {
+   "probki": [
+    {
+     "ttft_s": 0.7269,
+     "calosc_s": 0.7335,
+     "tok_wy": 4
+    },
+    {
+     "ttft_s": 0.6444,
+     "calosc_s": 0.6502,
+     "tok_wy": 4
+    },
+    {
+     "ttft_s": 0.6862,
+     "calosc_s": 0.6879,
+     "tok_wy": 4
+    },
+    {
+     "ttft_s": 0.7632,
+     "calosc_s": 0.7683,
+     "tok_wy": 4
+    },
+    {
+     "ttft_s": 0.6013,
+     "calosc_s": 0.6074,
+     "tok_wy": 4
+    },
+    {
+     "ttft_s": 0.8722,
+     "calosc_s": 0.8734,
+     "tok_wy": 4
+    },
+    {
+     "ttft_s": 0.7136,
+     "calosc_s": 0.715,
+     "tok_wy": 4
+    },
+    {
+     "ttft_s": 0.7468,
+     "calosc_s": 0.7492,
+     "tok_wy": 4
+    }
+   ]
+  },
+  "streszczenie": {
+   "probki": [
+    {
+     "ttft_s": 0.5185,
+     "calosc_s": 1.6592,
+     "tok_wy": 200
+    },
+    {
+     "ttft_s": 1.1567,
+     "calosc_s": 1.7963,
+     "tok_wy": 200
+    },
+    {
+     "ttft_s": 0.4883,
+     "calosc_s": 1.1812,
+     "tok_wy": 200
+    },
+    {
+     "ttft_s": 0.5991,
+     "calosc_s": 1.271,
+     "tok_wy": 200
+    },
+    {
+     "ttft_s": 0.5191,
+     "calosc_s": 1.1703,
+     "tok_wy": 200
+    },
+    {
+     "ttft_s": 0.5119,
+     "calosc_s": 1.1517,
+     "tok_wy": 200
+    },
+    {
+     "ttft_s": 0.4742,
+     "calosc_s": 1.1297,
+     "tok_wy": 200
+    },
+    {
+     "ttft_s": 0.4972,
+     "calosc_s": 1.3864,
+     "tok_wy": 200
+    }
+   ]
+  },
+  "odpowiedz": {
+   "probki": [
+    {
+     "ttft_s": 0.4975,
+     "calosc_s": 3.3547,
+     "tok_wy": 700
+    },
+    {
+     "ttft_s": 0.4542,
+     "calosc_s": 3.3459,
+     "tok_wy": 700
+    },
+    {
+     "ttft_s": 0.7726,
+     "calosc_s": 4.0252,
+     "tok_wy": 700
+    },
+    {
+     "ttft_s": 0.5576,
+     "calosc_s": 3.6994,
+     "tok_wy": 700
+    },
+    {
+     "ttft_s": 0.4347,
+     "calosc_s": 3.7287,
+     "tok_wy": 700
+    },
+    {
+     "ttft_s": 0.4615,
+     "calosc_s": 3.4636,
+     "tok_wy": 700
+    },
+    {
+     "ttft_s": 0.4511,
+     "calosc_s": 3.5374,
+     "tok_wy": 700
+    },
+    {
+     "ttft_s": 0.5715,
+     "calosc_s": 3.7974,
+     "tok_wy": 700
+    }
+   ]
+  }
+ }
+}

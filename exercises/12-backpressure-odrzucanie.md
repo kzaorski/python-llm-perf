@@ -54,13 +54,27 @@ osobne pule per klasa, limit kolejki, budżet czekania (szybkie 503 z `Retry-Aft
 4. **Osobne pule (W18).** W **`app/llm/limiter.py`** zamień jeden semafor na słownik per klasa:
    krótkie `SLOTY` (32), długie `LLM_SLOTY_DLUGIE` (16; z Little'a dla długich + suma ≤ moc dostawcy 64).
    `semafor(klasa)` zwraca semafor klasy.
+   Slot nie jest tu jedyną kolejką: spójrz na `tempo()` z ćw. 8. Przy jednej wspólnej blokadzie FIFO długie wywołanie
+   czekające na 4000 tokenów wyjścia wstrzymuje krótkie, które potrzebuje 200 i mogłoby ruszyć od razu — to samo
+   head-of-line blocking, tylko piętro niżej. Daj każdej klasie własną blokadę.
 5. **(Zalecany) Przebieg C — tylko osobne pule, ~10 min.** Restart, polecenie z kroku 3. Czy krótkie są
    już zdrowe? Co dzieje się z długimi i z ich kolejką? (Jeśli brakuje czasu, pomiń — liczby są w tabeli.)
 6. **Backpressure (W7, W8).** W **`app/przeciazenie.py`** (`TODO ćw. 12`):
    - `dopusc(klasa)`: gdy w kolejce klasy czeka już `MAX_CZEKAJACYCH[klasa]` (krótkie 64, długie 8) —
      `raise Odrzucone("kolejka_pelna", retry_after=…)` (aplikacja zamienia to na 503 + `Retry-After`);
    - `max_czekania(klasa)`: budżet czekania na slot — krótkie 5 s, długie 20 s (`limiter.slot` rzuca
-     `Odrzucone` po jego przekroczeniu).
+     `Odrzucone` po jego przekroczeniu). Budżet ma obejmować **całe** czekanie: na semafor i w `tempo()`.
+     Inaczej żądanie z wolnym slotem może czekać minutę na tokeny, choć obiecano mu szybkie 503. Użyj dwóch
+     powodów (`czekanie_na_slot`, `czekanie_na_limit`): pierwszy mówi „za mało slotów”, drugi „limit dostawcy
+     jest wyczerpany”.
+   Zanim spojrzysz na wartości: wyprowadź je. Krótki klient rezygnuje po 10 s, a obsługa trwa 1–2 s; długi czeka
+   najwyżej minutę, zanim chce wiedzieć, na czym stoi. Ile może czekać każda klasa i ile żądań może stać w kolejce, żeby
+   ostatnie jeszcze zmieściło się w tym czasie (Little: kolejka = przepustowość × czekanie)? Porównaj z 64 / 8
+   i 5 / 20 s — jeśli Twoje są inne, zostaw swoje i uzasadnij.
+   - **Boczne drzwi.** Które wywołania LLM nie przechodzą przez to wszystko? `grep -rn "klient.zapytaj" app/*.py`. Pismo
+     z ćw. 5 woła klienta bezpośrednio: 100 pism naraz to 100 wywołań u dostawcy, bez slotu, limitu i anulowania.
+     W **`app/szablony.py`** użyj `obsluga.wykonaj(request, Zadanie(...))`, jak w pozostałych endpointach. Ochrona, którą
+     omija jeden endpoint, nie chroni nikogo: moc dostawcy jest wspólna.
 7. **Przebieg B (po naprawie), ~6.5 min:** restart i polecenie z kroku 3.
 
    U mnie (794 żądania: 721 krótkich, 73 długie; `dropped_iterations` = 0 we wszystkich):
@@ -82,11 +96,13 @@ osobne pule per klasa, limit kolejki, budżet czekania (szybkie 503 z `Retry-Aft
    0 ms, całość p99 1.71 s; długie (20–60 s) 24 × 200, czekanie p99 1.05 s; 3 × `status 0` (sieć Dockera,
    patrz README). Podgląd potwierdza, że kod działa — o zachowaniu pod wielominutowym ogonem mówi tylko krok 7.
 9. `python check.py ex12` (30 długich po 15 s + 20 krótkich: krótkie czekają < 1 s, nadmiar długich
-   dostaje szybkie 503; jeśli jest `wyniki/ex12-mieszany.json`, check dopisze czekanie krótkich z Twojego przebiegu).
+   dostaje szybkie 503; potem to samo pytanie do limitera: długie czeka na tokeny, a krótkie nie może; jeśli jest `wyniki/ex12-mieszany.json`, check dopisze czekanie krótkich z Twojego przebiegu).
 
 ## Kryteria „done”
 - [ ] W przebiegu mieszanym krótkie nie czekają na slot (p99 ≈ 0), niezależnie od długich.
 - [ ] Nadmiar długich dostaje szybkie 503 z `Retry-After`, a nie odpowiedź po minutach; kolejka ma limit.
+- [ ] Budżet czekania obejmuje slot i limiter; krótkie nie stoi za długim w żadnej z tych kolejek.
+- [ ] Żaden endpoint nie woła klienta LLM z pominięciem slotów i limitu kolejki (100 pism → najwyżej 32 wywołania u dostawcy).
 - [ ] Z raportu `*-przebieg.json` umiesz odczytać zaległość w chwili końca dopływu i czas opróżniania.
 - [ ] `python check.py ex12` przechodzi.
 
@@ -98,10 +114,13 @@ osobne pule per klasa, limit kolejki, budżet czekania (szybkie 503 z `Retry-Aft
 Odpowiedzi: `solutions/pytania_odpowiedzi.md`.
 
 ## ★ Bonus (opcjonalnie)
+Osobne kolejki w limiterze mają cenę: przy stałym strumieniu krótkich długie mogą nigdy nie uzbierać swoich 4000
+tokenów. Odtwórz to (`PATCH /admin/config?provider=a` z `{"otpm": 12000}`) i zaproponuj regułę sprawiedliwości.
+
 Dodaj priorytet: krótkie mogą „pożyczyć” wolne sloty puli długich, gdy ta jest pusta, ale nigdy
 odwrotnie. Zmierz przebieg B z tą zmianą — co dzieje się z drainem?
 
 ---
 Utknąłeś? `solutions/hints/ex12_hint1.md` → `hint2` → `hint3`. Gotowe rozwiązanie:
 `solutions/ex12_limiter.py` → `app/llm/limiter.py` (zawiera ćw. 1, 6, 8) i
-`solutions/ex12_przeciazenie.py` → `app/przeciazenie.py`.
+`solutions/ex12_przeciazenie.py` → `app/przeciazenie.py`, `solutions/ex12_szablony.py` → `app/szablony.py`.

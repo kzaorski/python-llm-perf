@@ -32,6 +32,7 @@ histogram czekania. Na tym pomiarze stoją wszystkie kolejne ćwiczenia.
 ## Kroki
 1. **Stos i środowisko** (raz na cały kurs):
    ```bash
+   docker compose build mock-llm                     # lokalny obraz atrapy LLM (nie ma go na Docker Hub)
    docker compose up -d --wait                       # lgtm, redis, mock-llm (projekt llmperf)
    python -m venv .venv && .venv/bin/pip install -r requirements.txt
    source .venv/bin/activate

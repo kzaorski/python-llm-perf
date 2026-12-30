@@ -1,6 +1,9 @@
-# Ćw. 16 — podpowiedź 2 (metryki)
+# Ćw. 16 — podpowiedź 2 (API)
 
-- Odpowiedź `POST /claims/{n}/priority` niesie `rozmiar_wsadu` i `czekanie_na_wsad_ms`.
-- Prometheus: `sum(app_batch_size_sum) / sum(app_batch_size_count)` — średni wsad od startu procesu.
-- Little: okno T przy λ próśb/s zbiera średnio λ·T zgłoszeń (30/s × 0.05 s ≈ 1.5; w burście 30 naraz — więcej).
-- Kryteria checka: pojedyncza < 1.2 s, przy 30 równoległych 1 < wsad ≤ 32.
+- `koniec = asyncio.get_running_loop().time() + BUDZET_S` i `async with asyncio.timeout_at(koniec - rezerwa):` — punkt w
+  czasie, nie długość, więc czas już zużyty liczy się sam.
+- `asyncio.create_task(...)` startuje krok od razu; `await asyncio.wait({zadanie}, timeout=0.5)` czeka, ale nie anuluje i nie
+  rzuca wyjątku (inaczej niż `wait_for`).
+- `TaskGroup` tu nie pasuje: porażka kroku opcjonalnego anulowałaby wymagany.
+- `zadanie.cancel()` tylko prosi; dopiero `await asyncio.gather(..., return_exceptions=True)` czeka, aż slot naprawdę wróci.
+- Zamień `TimeoutError` na `Przeterminowane("sprawa", BUDZET_S)` — aplikacja zrobi z tego 504.

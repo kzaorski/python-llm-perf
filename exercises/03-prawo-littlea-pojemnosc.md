@@ -31,7 +31,7 @@ rośnie szybciej niż przepustowość. Kodu nie zmieniasz; zmieniasz tylko liczb
    czekanie? Ile wyniesie wtedy `llm_inflight{klasa="krotkie"}`?
 3. Rampa na 4 slotach (aplikacja po ćw. 2, uruchomiona jak zwykle):
    ```bash
-   docker compose run --rm k6 run -o experimental-prometheus-rw /scripts/rampa.js -e OD=1 -e DO=6 -e SKOK=1 -e KROK_S=20
+   docker compose run --rm k6 run -o experimental-prometheus-rw -e WYNIK=ex03-rampa-4 /scripts/rampa.js -e OD=1 -e DO=6 -e SKOK=1 -e KROK_S=20
    ```
    Trwa ~2.5 min. W trakcie obserwuj w Grafanie (Explore → Prometheus, zakres „Last 5 minutes”,
    tryb „Range”):
@@ -58,7 +58,7 @@ rośnie szybciej niż przepustowość. Kodu nie zmieniasz; zmieniasz tylko liczb
 5. **Hipoteza:** gdzie wypadnie kolano przy 32 slotach? (32 / 1.06 s ≈ ?)
 6. Druga rampa, od 4 do 44 żądań/s co 8, po 20 s:
    ```bash
-   docker compose run --rm k6 run -o experimental-prometheus-rw /scripts/rampa.js -e OD=4 -e DO=44 -e SKOK=8 -e KROK_S=20
+   docker compose run --rm k6 run -o experimental-prometheus-rw -e WYNIK=ex03-rampa /scripts/rampa.js -e OD=4 -e DO=44 -e SKOK=8 -e KROK_S=20
    ```
    U mnie (okna ~22 s z Prometheusa):
 
@@ -78,7 +78,10 @@ rośnie szybciej niż przepustowość. Kodu nie zmieniasz; zmieniasz tylko liczb
    planujesz pracy.
 8. Wróć do zwykłego uruchomienia aplikacji (bez `LLM_SLOTY`) — zmianę domyślnej liczby slotów w kodzie
    zrobisz w ćw. 6.
-9. `python check.py ex03` (sprawdza, że jest zapis rampy `wyniki/ex03-rampa.json` z ≥ 200 żądaniami).
+9. **Twój dowód.** Zapisz w notatkach kilka linii: kolano policzone i zmierzone dla 4 i dla 32 slotów, różnicę
+   w procentach i zdanie „dla 20/s ustawiam … slotów, bo …”. Maszyna sprawdza tylko, że rampy przebiegły; wniosek
+   jest Twój — porównaj go z `solutions/pytania_odpowiedzi.md` (ćw. 03).
+10. `python check.py ex03` (sprawdza, że jest zapis rampy `wyniki/ex03-rampa.json` z ≥ 200 żądaniami).
 
 ## Kryteria „done”
 - [ ] Liczba slotów policzona z Little'a zgadza się z kolanem zmierzonym rampą (±15%).

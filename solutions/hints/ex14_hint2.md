@@ -6,3 +6,6 @@
 - Opcjonalnie najstarszy w toku: `await r.xpending(STRUMIEN, GRUPA)` → `min`.
 - Worker: `--workers 2 --max-async-tasks 4` (2 × 4 = 8 = moc dostawcy); prefetch (`xread_count` brokera) =
   `ZADANIA_MAX_ASYNC`, nie 100.
+- Wspólny budżet: L_API = 5/s × ~1.05 s ≈ 5–6 z 8 miejsc, więc worker dostaje 2 (`--workers 2 --max-async-tasks 1`).
+- Porzucone zadania: `XINFO GROUPS` → `pending`; `XPENDING llmperf:zadania llmperf-worker` → najstarsze ID; czas przejęcia to
+  `idle_timeout` brokera (`ZADANIA_IDLE_S` w `app/zadania.py`).

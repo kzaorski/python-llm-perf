@@ -18,10 +18,15 @@ na jakiś czas, potem sprawdzamy go pojedynczą próbką.
   po N awariach **otwarty** (przez T sekund od razu `b`, `a` dostaje czas na podniesienie się) → po T
   **półotwarty** (jedna próbka do `a`; sukces zamyka, porażka znów otwiera). Po co: awaria kosztuje N
   timeoutów, a nie wszystkie. Pułapka: żądania, które już czekają na `a`, i tak zapłacą timeout.
+- **Próbka ma trzy zakończenia, nie dwa** — sukces, porażka i **anulowanie** (klient odszedł, minął deadline).
+  Anulowana próbka nic nie mówi o `a`, ale musi oddać miejsce próbki. Inaczej jeden niecierpliwy klient zostawia
+  wyłącznik w stanie półotwartym na zawsze: `a` dawno wstał, a cały ruch dalej idzie do `b`.
 - **Co jest awarią?** Zawieszenie, błąd połączenia, 5xx — tak. **429 i 529 — nie**: to „za dużo ruchu”,
   a przerzucenie go na `b` przenosi burzę na zapasowego dostawcę. `APITimeoutError` jest podklasą
   `APIConnectionError` (łapie ją `except APIConnectionError`), a `OverloadedError` (529) nie jest
-  podklasą `InternalServerError`.
+  podklasą `InternalServerError`. Długie wywołania idą strumieniem (ćw. 10), a strumień rzuca surowe wyjątki
+  `httpx2` — bez `httpx2.TransportError` na liście zawieszona analiza nie liczy się jako awaria ani nie trafia do
+  `b`. Wyjątkiem jest `httpx2.PoolTimeout`: to nasza własna pula (ćw. 6), a nie dostawca.
 - **Widoczność stanu** — stan wyłącznika jako atrybut spanu (`llm.cb.stan`) i licznik przejść w `/diag`.
   Bez tego „dlaczego ruch idzie do b?” to zagadka.
 
@@ -45,6 +50,7 @@ na jakiś czas, potem sprawdzamy go pojedynczą próbką.
 4. Otwórz **`app/llm/fallback.py`** (`TODO ćw. 11`). Dopisz klasę wyłącznika (stan, licznik kolejnych
    awarii, czas otwarcia, flaga „próbka w toku”) i użyj jej w `wywolaj()`: pytaj `a` tylko, gdy
    wyłącznik pozwala; sukces → zamknij; awaria (`_awaria(e)`) → policz; inny błąd → przepuść dalej.
+   Flagę „próbka w toku” zwalniaj w `finally` — `asyncio.CancelledError` nie jest łapany przez `except Exception`.
    Ustaw atrybut `llm.cb.stan` na bieżącym spanie i zapisuj przejścia stanów do `stan.WYNIKI`
    (`("cb", "a", "zamkniety->otwarty")`) — zobaczysz je w `/diag`. Progi: 5 awarii, 30 s otwarcia.
 5. Restart aplikacji, ponownie `PATCH` z kroku 2, powtórka kroku 3 z `-e WYNIK=ex11-po`. U mnie: 73 × 200,
@@ -62,13 +68,15 @@ na jakiś czas, potem sprawdzamy go pojedynczą próbką.
 ## Kryteria „done”
 - [ ] Przy zawieszonym `a` mediana odpowiedzi spada poniżej 12 s, a do `a` trafia < 60% żądań.
 - [ ] 429/529 NIE przełączają ruchu na `b` (sprawdź `_awaria`).
+- [ ] Po powrocie `a` ruch do niego wraca, także gdy klient próbki się rozłączył.
 - [ ] Stan wyłącznika widać w trace (`llm.cb.stan`) i w `/diag`.
 - [ ] `python check.py ex11` przechodzi.
 
 ## Pytania kontrolne
 1. Dlaczego 529 nie może otwierać wyłącznika ani włączać fallbacku?
 2. Co by się stało, gdyby w stanie półotwartym przepuścić do `a` wszystkie żądania zamiast jednego?
-3. Wróć do ćw. 6, krok 8: jak wyłącznik zmienia skutki `PoolTimeout` przy włączonym fallbacku?
+3. Analiza zrywa się po 3 minutach generacji. Czy `b` powinien zacząć ją od początku? Od czego to zależy?
+4. Wróć do ćw. 6, krok 8: jak wyłącznik zmienia skutki `PoolTimeout` przy włączonym fallbacku?
 
 Odpowiedzi: `solutions/pytania_odpowiedzi.md`.
 

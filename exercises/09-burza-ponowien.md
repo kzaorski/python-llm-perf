@@ -21,6 +21,8 @@ ratują. Zostawiasz jedną warstwę ponowień z backoffem, jitterem i budżetem.
 - **Budżet ponowień** — ponowienia ≤ ułamek (np. 20%) żądań w ostatnim oknie. Przy masowej awarii
   ponawiasz mało, zamiast mnożyć ruch ×3. Pułapka: bez budżetu ponowienia są „darmowe” tylko przy
   rzadkich błędach.
+- **Sukces ≠ odpowiedź w kontrakcie** — 200 za trzecim razem po 6 s to sukces dla serwera, ale klient ma własny
+  limit. Goodput liczy tylko odpowiedzi, z których klient mógł jeszcze skorzystać.
 - **Nie ponawiaj timeoutów (na tym poziomie)** — dostawca, który nie odpowiedział w czasie, zwykle
   dalej pracuje nad poprzednią próbą; powtórka podwaja jego obciążenie i Twoje czekanie (ćw. 10).
 
@@ -63,16 +65,34 @@ ratują. Zostawiasz jedną warstwę ponowień z backoffem, jitterem i budżetem.
    U mnie (harness, 10/s × 20 s): **3.65 próby HTTP / żądanie** (730 prób, 567 × 529), 163 OK, p99 6.4 s →
    **1.20** (240 prób, 88 × 529), 152 OK, p99 3.6 s. Sukcesów prawie tyle samo — ponowienia bez backoffu
    niczego nie ratowały, tylko trzykrotnie obciążały dostawcę.
-7. `curl -s -X POST 127.0.0.1:8061/admin/reset` i `python check.py ex09`.
+7. **Decyzja.** Podsumowanie k6 pokazuje też `na_czas_krotkie` — odsetek wszystkich żądań z 200 w ciągu 4 s. Wypełnij
+   tabelę ze swoich dwóch przebiegów:
+
+   | 10/s × 20 s, `przeciazenie` | przed | po |
+   |---|---|---|
+   | żądania zakończone 200 | 171/201 = **85.1%** | 164/201 = **81.6%** |
+   | 200 w ciągu 4 s (`na_czas_krotkie`) | **74.6%** | **81.6%** |
+   | próby HTTP na żądanie | 3.13 | 1.20 |
+   | p99 | 5.9 s | 3.5 s |
+
+   (Moje liczby z osobnej pary przebiegów; we wcześniejszej parze z kroku 6 sukcesów było 163 vs 152 na 200.)
+
+   Dwóch klientów tej usługi ma różne kontrakty: **(A)** raport nocny — „co najmniej 80% żądań kończy się 200, czas
+   jest nieważny”; **(B)** konsultant przy telefonie — „200 w ciągu 4 s”. Dla każdego zapisz: wdrażasz zmianę czy
+   nie i która liczba o tym decyduje. Potem trzecie spojrzenie: dostawca wystawia rachunek za każdą próbę, która
+   wygenerowała tokeny, i może Cię odciąć za zalewanie go ruchem — czy to zmienia odpowiedź dla (A)?
+8. `curl -s -X POST 127.0.0.1:8061/admin/reset` i `python check.py ex09`.
 
 ## Kryteria „done”
 - [ ] Przy profilu `przeciazenie` na jedno żądanie przypada ≤ 1.5 próby HTTP.
 - [ ] Jedna warstwa ponowień (SDK `max_retries=0` dla krótkich), z jitterem, `retry-after` i budżetem.
 - [ ] Umiesz policzyć amplifikację z `/diag` i z Prometheusa.
+- [ ] Masz zapisaną decyzję o wdrożeniu dla kontraktu A i B, każdą z liczbą, która o niej decyduje.
 - [ ] `python check.py ex09` przechodzi.
 
 ## Pytania kontrolne
-1. Po naprawie sukcesów jest MNIEJ (152 vs 163). Dlaczego to nie jest regresja?
+1. Po naprawie sukcesów jest o kilka procent MNIEJ. Dla którego kontraktu to regresja i jak odzyskać te sukcesy
+   bez powrotu do dziewięciu prób?
 2. Dlaczego pełny jitter (losowo od 0) jest lepszy od „backoff ± 10%”?
 3. Gdzie powinna żyć jedyna warstwa ponowień — w SDK czy w aplikacji? Co przemawia za każdą opcją tutaj?
 

@@ -10,8 +10,8 @@ teoretycznych — tu tylko szybka ściąga.
 Mapa ćwiczeń: ćw. 1–3 = pomiar i teoria kolejek (trace, model otwarty/zamknięty,
 Little i kolano), ćw. 4–7 = asyncio, pule, procesy, ćw. 8–11 = dostawca (limity,
 ponowienia, timeouty, fallback), ćw. 12–13 = backpressure i streaming,
-ćw. 14–17 = kolejka zadań, cache, batching, porównanie z prawdziwym Claude,
-ćw. 18 = finał.
+ćw. 14–17 = kolejka zadań, cache, kilka wywołań z jednym deadline'em, kalibracja na
+prawdziwym Claude (16b, opcjonalne = batching), ćw. 18 = finał.
 
 ---
 
@@ -48,6 +48,10 @@ jako deadline wywołania LLM. → 08a, ćw. 10.
 powtarzalnymi profilami: opóźnienia, limity, 429/529, streaming, ping,
 wywołania minutowe; dwa „dostawcy” `a` i `b`. → 00, ćw. 1, 8–14, 17.
 
+**At-least-once (co najmniej raz)** — zadanie uchodzi za wykonane dopiero po potwierdzeniu, więc po śmierci
+workera jest wykonywane ponownie (w taskiq + Redis Streams po `idle_timeout`); dlatego zadania muszą być
+idempotentne. → 14a, ćw. 14.
+
 **Backlog gniazda** — kolejka połączeń w jądrze czekających na `accept()`;
 przy przepełnieniu klient dostaje zerwane połączenie. Pod `gunicorn -k sync`
 to w nim czeka nadmiar ruchu. → 04a, ćw. 7.
@@ -64,7 +68,7 @@ rozłączeniu przestaje działać. Middleware kursu jest czystym ASGI. → 12a, 
 
 **Batching (wsad)** — sklejanie wielu próśb w jedno wywołanie LLM; parametry:
 okno i maksymalny rozmiar, wsad ≈ min(λ · okno, max), latencja + ≤ okno.
-Zmniejsza liczbę żądań, nie tokenów. → 14a, ćw. 16.
+Zmniejsza liczbę żądań, nie tokenów. → 14a, ćw. 16b.
 
 **Budżet czekania** — najdłuższy czas, jaki żądanie danej klasy może czekać na
 slot (w kursie 5 s / 20 s); po nim dostaje 503 zamiast czekać dalej. → 12a, ćw. 12.
@@ -134,6 +138,9 @@ wyłącznika każde żądanie płaci timeout martwego dostawcy (zmierzone p50 19
 **GIL** — globalna blokada interpretera CPython: kod Pythona wykonuje naraz
 jeden wątek; czekanie na I/O ją zwalnia. → 04a, ćw. 4, 5.
 
+**Goodput** — tempo wyników, które spełniły kontrakt (200 **i** na czas), w odróżnieniu od przepustowości liczącej
+wszystkie zakończone żądania. W k6: `na_czas_*`, `kontrakt_*`. → ćw. 9, 16, 18.
+
 **`gracefulStop` (k6)** — czas, przez jaki k6 po końcu scenariusza czeka na
 żądania w toku (domyślnie 30 s); krótszy od najdłuższego żądania zrywa
 wielominutowe wywołania i fałszuje drain. → 00, ćw. 10, 12.
@@ -175,6 +182,10 @@ workerem; przesuwa pracę w czasie, nie dodaje mocy. → 14a, ćw. 14.
 
 **Korutyna** — funkcja `async def`; wykonuje się do najbliższego `await`, potem
 oddaje sterowanie pętli. Zawieszona nie zużywa wątku ani CPU. → 04a, ćw. 4.
+
+**Koszt 1000 wyników w kontrakcie** — cały rachunek (razem z porzuconymi i spóźnionymi generacjami) podzielony
+przez wyniki, z których klient mógł skorzystać, × 1000. Przy zerze takich wyników jest nieokreślony, nie
+zerowy. → ćw. 16, 18.
 
 **Kubełek z żetonami (token bucket)** — model limitu: kubełek o pojemności =
 limit, stale dopełniany; żądanie zabiera żetony, brak żetonów = 429.
@@ -263,6 +274,9 @@ puli httpx2; w SDK wychodzi jako `APITimeoutError` (podklasa
 (także czekające w blokującym wywołaniu). Zawieszonej korutyny nie widzi żaden.
 → 00, ćw. 4.
 
+**Prompt caching (dostawca)** — dostawca czyta powtarzający się początek promptu ze swojego cache: tańsze wejście i
+krótszy TTFT, ale wywołanie nadal się odbywa; to nie to samo co cache odpowiedzi. → 14a.
+
 **Przepustowość (X)** — ile żądań na sekundę system **kończy**; raportuj
 osiągniętą, nie zadaną. → 00, ćw. 2, 4.
 
@@ -301,7 +315,7 @@ czekających; w kursie sloty LLM per klasa z mierzonym czasem czekania.
 LLM; z niego k6 liczy trendy `app_*` (np. czekanie krótkich). → ćw. 2, 12.
 
 **Single-flight** — przy chybieniu cache liczy tylko pierwsze żądanie, reszta
-czeka na jego wynik (`asyncio.Future` w procesie, `SET NX PX` w Redisie między
+czeka na jego wynik (wspólny `asyncio.Task` w procesie, `SET NX PX` w Redisie między
 procesami). → 14a, ćw. 15.
 
 **Slot** — jedno miejsce w limicie współbieżności (semafor, pula); zajęty przez
@@ -325,6 +339,9 @@ wywołanie. → 12a, ćw. 10.
 **Streaming buforowany** — ktoś po drodze zbiera fragmenty strumienia i wysyła
 je na końcu; TTFT dostawcy OK, klient czeka na całość (zmierzone: 100% czasu
 vs 19%). → 12a, ćw. 13, 18.
+
+**Ścieżka krytyczna** — najdłuższy ciąg kroków, które czekają na siebie nawzajem; to on decyduje o czasie żądania
+złożonego z kilku wywołań. → ćw. 16.
 
 **taskiq** — biblioteka kolejki zadań z zadaniami `async def`; współbieżność
 workera = `--workers` × `--max-async-tasks` (domyślnie 2 × 100). → 14a, ćw. 14.
@@ -369,6 +386,9 @@ czekanie rośnie jak 1 / (1 − ρ). → 00, 01a, ćw. 3.
 **Wywołanie wielominutowe** — wywołanie LLM trwające 60–300 s (długi TTFT,
 długi strumień, pauzy); zajmuje sloty minutami i mnoży koszt każdego błędu
 timeoutu i ponowienia. → 00, 01a, 08a, ćw. 10, 12.
+
+**Wynik częściowy** — odpowiedź bez kroku opcjonalnego, dostarczona na czas i oznaczona (`czesciowa`); potrzebuje
+metryki, inaczej spadku jakości nie widać. → ćw. 16.
 
 **XLEN** — liczba wpisów w strumieniu Redis; taskiq nie usuwa wpisów, więc
 XLEN ≠ długość kolejki (patrz: lag kolejki). → 14a, ćw. 14.

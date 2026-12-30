@@ -38,7 +38,7 @@ inne w szczegółach — ważny jest kierunek i rząd wielkości.
    naraz trwa najwyżej jedno wywołanie niezależnie od liczby slotów.
 2. Wszystkie endpointy dzielą jedną pętlę zdarzeń. Gdy stoi (blokujący odczyt z gniazda w handlerze
    klasyfikacji), żadna inna korutyna — streszczenie, `/health`, `/diag/ping` — nie dostaje czasu.
-3. Proces obsługuje ~1 wywołanie/s, więc ~6–8 procesów (z zapasem na ogon). Zła naprawa: każdy proces to
+3. Klasyfikacja trwa ~0.5 s, więc zablokowany proces obsługuje ~2 wywołania/s; na 6/s to 3 procesy, z zapasem 4–5. Zła naprawa: każdy proces to
    osobna pamięć, osobny klient i limity, a mechanizm (proces = 1 żądanie) zostaje — przy wywołaniach
    minutowych potrzebowałbyś setek procesów.
 
@@ -72,8 +72,10 @@ inne w szczegółach — ważny jest kierunek i rząd wielkości.
    (`service_instance_id`) albo daj zapas slotów.
 
 ## Ćw. 08 — limity dostawcy
-1. Dostawca rezerwuje OTPM według `max_tokens` w chwili przyjęcia żądania (nie zna długości odpowiedzi), więc
-   limiter po naszej stronie musi liczyć tak samo — inaczej wyśle za dużo i dostanie 429.
+1. Przed wywołaniem nikt nie zna długości odpowiedzi, więc `max_tokens` to jedyny bezpieczny szacunek: nigdy nie wyśle za
+   dużo. Cena: przy odpowiedziach na poziomie 20% `max_tokens` używasz ok. 1/5 OTPM, za które płacisz. Lekarstwo: po odpowiedzi
+   oddaj różnicę do kubełka (`usage.output_tokens` jest już znane) albo rezerwuj zmierzony percentyl zamiast maksimum i
+   pogódź się z rzadkim 429. (Atrapa też rezerwuje `max_tokens`, więc tutaj obie strony liczą tak samo; prawdziwe API nie.)
 2. Każdy proces myśli, że ma cały limit — razem wysyłają ~2× za dużo. Nagłówki `*-remaining` są wspólnym
    stanem konta u dostawcy: korekta kubełka w dół do `remaining` synchronizuje procesy (z opóźnieniem jednej
    odpowiedzi). Pełne rozwiązanie: wspólny limiter (np. w Redisie).
@@ -81,9 +83,13 @@ inne w szczegółach — ważny jest kierunek i rząd wielkości.
    każde dostanie 429 (i będzie ponawiane) — rośnie ruch i opóźnienie odnowienia limitu.
 
 ## Ćw. 09 — burza ponowień
-1. Nieudane żądania po naprawie kończą się szybko błędem zamiast „wygrać” trzecią czy dziewiątą próbą przy
-   przeciążonym dostawcy. Mniej sukcesów o 7%, ale ruch do dostawcy spadł z 3.65 do 1.20 próby/żądanie —
-   dostawca szybciej wychodzi z przeciążenia, a w realnym systemie inni klienci dostawcy też.
+1. Dla kontraktu A („80% kończy się 200, kiedykolwiek”) to strata: 85.1% → 81.6%, a w innej parze przebiegów 81.5% → 76%. Jeden
+   przebieg nie wystarczy, żeby powiedzieć, że spełniasz próg — różnica między przebiegami jest tak duża jak margines. Dla
+   kontraktu B („200 w ciągu 4 s”) to zysk: 74.6% → 81.6%, bo sukcesy wygrane trzecią czy dziewiątą próbą i tak przychodziły za
+   późno. Czyli: B — wdrażaj; A — wdrażaj tylko razem z czymś, co oddaje pojemność. Jak odzyskać sukcesy bez dziewięciu prób:
+   mniej slotów (wysyłaj najwyżej tyle, ile dostawca przyjmie: 8 + krótka kolejka, ćw. 06), kolejka po naszej stronie zamiast 529
+   (ćw. 12), a dla nocnego raportu kolejka zadań (ćw. 14), gdzie ponowienie za minutę nic nie kosztuje. Liczy się też to, co widzi
+   dostawca: 3.13 → 1.20 próby na żądanie oznacza, że szybciej wychodzi z przeciążenia.
 2. ±10% wokół tego samego opóźnienia zostawia klientów zsynchronizowanych — wracają falą prawie w tej samej
    chwili i znowu przeciążają. Pełny jitter rozkłada powroty równomiernie na całe okno.
 3. Za aplikacją: zna budżet ponowień, deadline (ćw. 10) i klasę żądania, ma metryki prób. Za SDK: poprawna
@@ -109,7 +115,11 @@ inne w szczegółach — ważny jest kierunek i rząd wielkości.
    współbieżności (ćw. 08–09), nie zmiana dostawcy.
 2. Wszystkie żądania znów płaciłyby timeout `a`, jeśli `a` nadal leży, a gdy dopiero wstaje — dostałby od
    razu pełny ruch i padł ponownie (wyłącznik oscyluje). Jedna próbka to tani test.
-3. `PoolTimeout` (pula < semafor) wygląda jak awaria `a` (`APITimeoutError`). Bez wyłącznika: każde żądanie
+3. Od tego, ile zostało z deadline'u (330 s dla długich), i od tego, kto płaci: tokeny przerwanej generacji są już na rachunku, a
+   zaczynanie od nowa kosztuje drugie tyle. Po 3 z 5.5 minuty analiza na 2–4 min nie ma szans się skończyć — błąd teraz jest lepszy niż
+   błąd za 2.5 minuty. Reguła: fallback tylko wtedy, gdy pozostały czas mieści typowy czas trwania; dla analiz raczej ponowienie przez
+   kolejkę zadań (ćw. 14).
+4. `PoolTimeout` (pula < semafor) wygląda jak awaria `a` (`APITimeoutError`). Bez wyłącznika: każde żądanie
    czeka pool timeout i po cichu idzie do `b`. Z wyłącznikiem: po 5 takich „awariach” `a` zostaje odcięty na
    30 s — cały ruch na `b`, choć `a` jest zdrowy. Wniosek: najpierw usuń przyczynę (pula), a wyłącznik licz
    tylko na błędach dostawcy, nie na własnych limitach.
@@ -142,21 +152,40 @@ inne w szczegółach — ważny jest kierunek i rząd wielkości.
 2. Pierwszy worker pobierze (prefetch) do 100 wpisów: `pending` w jego grupie prawie równe liczbie zadań, drugi
    bezczynny. Ostatnie zadanie skończy się, gdy pierwszy przerobi całą swoją pulę — czas jak dla jednego workera,
    a `lag` = 0, więc autoskalowanie po lagu nie zadziała.
-3. Na wiek najstarszego nieodebranego (np. > 60 s przez 5 min — wg obietnicy dla klienta). Długość kolejki
+3. Wtedy, gdy przez niego łamany jest kontrakt interaktywny: worker czerpie z tej samej pojemności dostawcy (u mnie 2 × 4 → API
+   spadło ze 100% do 76% w SLO, a 150/150 zadań było `gotowe`). Obok siebie: odsetek żądań API w SLO (albo 529 od dostawcy) i wiek
+   najstarszego zadania. Zadania mogą poczekać, klient na linii nie — ale o podziale pojemności lepiej zdecydować przed incydentem
+   niż w jego trakcie.
+4. Przy 60 s zdrowe 5-minutowe zadanie uchodzi za porzucone i drugi worker zaczyna je od nowa — wielokrotny koszt, a możliwe, że i
+   wielokrotny skutek (w moim teście: `ZADANIA_IDLE_S=3`, 7 zadań, jedno trwające 11 s → 10 generacji u dostawcy). Przy 3600 s zadanie,
+   którego worker naprawdę umarł, czeka do godziny. Więc: deadline wewnątrz zadania (np. 330 s) i `idle_timeout` trochę nad nim
+   (np. 400 s), do tego idempotentność, bo duplikat i tak może się zdarzyć.
+5. Na wiek najstarszego nieodebranego (np. > 60 s przez 5 min — wg obietnicy dla klienta). Długość kolejki
    nie mówi nic bez tempa obsługi (1000 zadań po 10 ms to nic, 50 po 4 min to godzina); wiek mówi wprost, jak
    długo czeka ktoś, kto czeka najdłużej.
 
 ## Ćw. 15 — cache stampede
 1. Zamiast 50 wywołań walczących o 32 sloty (część czekała na slot) jest jedno wywołanie, a 49 czeka tylko na
    jego wynik — nikt nie stoi w kolejce do semafora, więc p99 ≈ czas jednego wywołania.
-2. Słownik `Future` żyje w pamięci jednego procesu. Drugi proces gunicorna ma własny słownik i własne chybienie,
+2. Słownik zadań żyje w pamięci jednego procesu. Drugi proces gunicorna ma własny słownik i własne chybienie,
    więc przy N procesach masz do N wywołań. Między procesami potrzebny jest wspólny punkt: blokada w Redisie.
-3. Blokada wygaśnie, kolejne żądanie zdobędzie ją i zacznie liczyć drugi raz (dwa wywołania). Dlatego TTL
-   blokady > deadline wywołania (rozwiązanie: 30 s = deadline krótkich), a czekający po wygaśnięciu liczą sami.
+3. Blokada wygaśnie, inny proces ją zdobędzie i zacznie liczyć drugi raz (dwa wywołania). Dlatego TTL blokady jest dłuższy niż
+   najdłuższe możliwe liczenie: budżet czekania 5 s + deadline 30 s < 45 s w rozwiązaniu. A pierwszy właściciel, gdy skończy
+   spóźniony, nie może usunąć blokady drugiego — stąd identyfikator właściciela i „porównaj i usuń”.
 
-## Ćw. 16 — batching
+## Ćw. 16 — kilka wywołań, jeden deadline
+1. Dwa kroki naraz zamiast jednego, ale przez krótszy czas. Sloty = λ × suma czasów obsługi wszystkich wywołań: 3/s × (0.5 + 1.3 +
+   1.7) ≈ 10.5 — tyle samo w wersji sekwencyjnej i równoległej. Zmienia się szczyt na żądanie (2 zamiast 1), więc wyższe są skoki, nie
+   średnia. Większą zmianę daje anulowanie: przed nim wolny krok trzymał slot do 30 s.
+2. Ograniczają kawałki, nie całość: 5 s czekania + 30 s wywołania, trzy razy z rzędu, to w najgorszym razie ponad 100 s, a żadna
+   warstwa nie łamie własnego limitu. Tylko wspólny punkt końca wie, ile zużyły poprzednie kroki.
+3. Formalnie kontrakt jest spełniony, ale produkt się pogorszył: 60% klientów dostaje uboższą odpowiedź, a klasyfikacja
+   prawdopodobnie leży albo jest za wolna. Alert na odsetek `czesciowa` (np. > 20% przez 10 minut), obok kontraktu. Degradacja bez
+   metryki to awaria, o której nikt się nie dowie.
+
+## Ćw. 16b — batching (opcjonalne)
 1. Dobry, bo każde z 146 wywołań jest małe i krótkie (wsad ≤ 5), a pojedyncza prośba nie czeka 2 s na okno —
-   latencja spadła z 2.78 do 0.54 s, a liczba wywołań i tak jest kilkukrotnie mniejsza niż liczba próśb. Zły
+   latencja spadła z 2.78 do 0.54 s, a wywołań i tak jest o połowę mniej niż próśb (~300 → 146). Zły
    byłby przy twardym limicie RPM (wtedy liczba wywołań jest zasobem krytycznym) albo przy dużym wspólnym
    prompcie systemowym, którego koszt chcesz dzielić na wiele zgłoszeń.
 2. Wsad 100 potrzebuje naraz ~100× tokenów wejścia — przy 20% limitu dostaje 429 (albo czeka w limiterze) cały,
@@ -177,8 +206,9 @@ inne w szczegółach — ważny jest kierunek i rząd wielkości.
 1. Zobacz `solutions/ex18_odpowiedzi.md`: `llm_inflight{klasa="krotkie"}` przyklejone do 4 przy niedociążonym
    dostawcy (`mock_llm_generating` z krótkich ≈ 4) = za mało slotów; poprawnie działający limit kolejki daje 503
    przy slotach pracujących pełną mocą dostawcy. Pokaż zespołowi `llm_inflight` obok `mock_llm_generating`.
-2. `http_req_waiting` to czas do nagłówków odpowiedzi, a `StreamingResponse` wysyła je od razu — bufor jest
-   za nagłówkami. Trzeba mierzyć pierwszy fragment treści.
+2. Czasu do pierwszego widocznego tekstu. „W całości w ciągu 8 s” nic nie mówi o tym, kiedy klient widzi pierwsze słowo —
+   buforowany strumień może ten kontrakt spełnić. k6 tego nie pokazał, bo `http_req_waiting` to czas do nagłówków odpowiedzi, a
+   `StreamingResponse` wysyła je od razu — bufor jest za nagłówkami. Trzeba mierzyć pierwszy fragment treści.
 3. Płaci właściciel konta u dostawcy (tokeny wygenerowane „do nikogo”) i inni klienci (sloty dostawcy zajęte).
    Liczba: `mock_llm_cancelled_total` = 0 przy porzuconych żądaniach k6 i `mock_llm_generating` > 0 jeszcze
    ~2 min po końcu ruchu (u mnie drain 125 s vs 32 s po naprawie).

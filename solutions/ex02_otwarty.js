@@ -2,13 +2,14 @@
 // już wróciły (tak jak prawdziwi klienci). Tylko taki model pokazuje kolejkę i prawdziwy ogon.
 //
 //   docker compose run --rm k6 run -o experimental-prometheus-rw /scripts/otwarty.js
-//   (zmienne: -e RATE=4 -e CZAS=60s)
+//   (zmienne: -e RATE=4 -e CZAS=60s -e ENDPOINT=summary)
 //
 // [ROZWIĄZANIE ćw. 02 — kopiuj do k6/otwarty.js]
 import http from 'k6/http';
 import { APP, zapisz, podsumowanie } from '/scripts/lib.js';  // ścieżka w kontenerze k6 (./k6 → /scripts)
 
 const RATE = parseInt(__ENV.RATE || '4');
+const ENDPOINT = __ENV.ENDPOINT || 'summary';
 
 export const options = {
   scenarios: {
@@ -29,7 +30,7 @@ export function setup() {
 
 export default function () {
   const n = 1 + Math.floor(Math.random() * 20000);
-  const r = http.post(`${APP}/claims/${n}/summary`, null, { timeout: '120s', tags: { endpoint: 'summary' } });
+  const r = http.post(`${APP}/claims/${n}/${ENDPOINT}`, null, { timeout: '120s', tags: { endpoint: ENDPOINT } });
   zapisz(r, 'krotkie');
 }
 

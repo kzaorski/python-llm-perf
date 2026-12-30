@@ -1,6 +1,6 @@
-# Ćwiczenie 16: Batching — okno i rozmiar wsadu a latencja i przepustowość
+# Ćwiczenie 16b (opcjonalne): Batching — okno i rozmiar wsadu a latencja i przepustowość
 
-> Czas: ~35 min
+> Czas: ~35 min. Poza główną ścieżką i poza `check.py --all`; ćw. 17 i 18 go nie potrzebują.
 
 > Blok V. Czytanka `14a-kolejki-zadan-cache-batching.md` (batching: okno, rozmiar, dwa końce).
 
@@ -29,6 +29,7 @@ pojedynczą prośbę przy małym ruchu i wsady przy dużym, i dobierasz parametr
    ```bash
    curl -s -w '  [%{time_total} s]\n' -X POST 127.0.0.1:8060/claims/7/priority
    seq 30 | xargs -P 30 -I{} curl -s -X POST 127.0.0.1:8060/claims/{}/priority | python -c "import sys,json; r=[json.loads(l) for l in sys.stdin.read().replace('}{','}\n{').splitlines() if l.strip()]; print('odpowiedzi', len(r), 'rozmiary wsadów', sorted({x['rozmiar_wsadu'] for x in r}), 'czekanie max ms', max(x['czekanie_na_wsad_ms'] for x in r))"
+   docker compose run --rm -e WYNIK=ex16b-przed k6 run -q /scripts/otwarty.js -e RATE=30 -e CZAS=10s -e ENDPOINT=priority
    ```
    Prometheus — średni rozmiar wsadu od startu procesu (histogram jest liczony od uruchomienia aplikacji;
    `rate()`/`increase()` po świeżym restarcie nie policzą pierwszej serii próbek, a kwantyl z kilku wsadów to
@@ -39,20 +40,20 @@ pojedynczą prośbę przy małym ruchu i wsady przy dużym, i dobierasz parametr
    U mnie: pojedyncza prośba **2.56 s** (`czekanie_na_wsad_ms` 2001.6 — całe okno), 30 równoczesnych → jeden
    wsad **30**, czekanie max 2002 ms; średni wsad 15.5.
 4. W Tempo otwórz ślad jednej prośby: ile z czasu to czekanie na wsad, ile `llm.call`?
-5. **Dobór parametrów (W11).** W **`app/wsad.py`** (`TODO ćw. 16`) zmień `OKNO_S` i `MAX_WSAD`. Kryteria:
+5. **Dobór parametrów (W11).** W **`app/wsad.py`** (`TODO ćw. 16b`) zmień `OKNO_S` i `MAX_WSAD`. Kryteria:
    pojedyncza prośba < 1.2 s (okno nie może dominować latencji), przy ruchu ~20–30 próśb/s wsad > 1 (bo inaczej
    batching nic nie daje) i mały (krótka generacja). Policz z Little'a, ile zgłoszeń zbierze okno 50 ms przy 30/s.
 6. Restart, powtórka kroku 3. U mnie: pojedyncza **0.79 s** (czekanie na wsad 53 ms), 30 równoczesnych →
-   wsady **14 i 16**, czekanie max 50 ms; `check.py ex16`: pojedyncza 0.60 s, wsad max 16.
+   wsady **14 i 16**, czekanie max 50 ms; `check.py ex16b`: pojedyncza 0.60 s, wsad max 16.
 
    U mnie (okno 2 s / wsad 100 → 50 ms / 16): pojedyncza prośba **2.78 s → 0.54 s**; ruch otwarty 30/s × 10 s:
    wsady ~60, 5 wywołań, p99 4.50 s → wsady p50 2 / max 5, 146 wywołań, p99 1.14 s.
-7. `python check.py ex16`
+7. `python check.py ex16b`
 
 ## Kryteria „done”
 - [ ] Pojedyncza prośba < 1.2 s; przy 30 równoczesnych wsad > 1 i ≤ 32.
 - [ ] Umiesz podać koszt i zysk swojego okna: ile ms dokłada, ile razy zmniejsza liczbę wywołań.
-- [ ] `python check.py ex16` przechodzi.
+- [ ] `python check.py ex16b` przechodzi.
 
 ## Pytania kontrolne
 1. Po zmianie liczba wywołań LLM wzrosła z 5 do 146. Dlaczego to dobry wynik? Kiedy byłby zły?
@@ -66,5 +67,5 @@ Okno adaptacyjne: wysyłaj natychmiast, jeśli od poprzedniego wsadu minęło > 
 dopiero, gdy wywołanie jest w toku (wsad „z tego, co narosło w trakcie”). Porównaj oba końce z wersją stałego okna.
 
 ---
-Utknąłeś? `solutions/hints/ex16_hint1.md` → `hint2` → `hint3`. Gotowe rozwiązanie:
+Utknąłeś? `solutions/hints/ex16b_hint1.md` → `hint2` → `hint3`. Gotowe rozwiązanie:
 `solutions/ex16_wsad.py` → `app/wsad.py`.

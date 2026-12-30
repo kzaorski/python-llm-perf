@@ -8,6 +8,8 @@ Co 2 s zapisuje: kolejkę aplikacji per klasa (czekające, w toku, wiek najstars
 stan atrapy (generacje w toku, kolejka dostawcy, wiek najstarszej generacji — GET /admin/stats).
 Na koniec: zaległość w chwili końca dopływu (`--dopływ-s`), czas opróżnienia (drain) po końcu dopływu,
 przyrosty odpowiedzi atrapy wg statusu (w tym porzucone `cancelled_*`) i wyniki aplikacji wg klasy.
+Rachunek: tokeny policzone przez atrapę (także z porzuconych generacji) × CENA_WEJ / CENA_WYJ [$ za 1 mln tokenów],
+a gdy skrypt k6 ma metryki kontrakt_* — koszt 1000 wyników, które spełniły kontrakt (brak takich = nieokreślony).
 Podsumowanie k6 (tempo, dropped_iterations, czasy z Server-Timing) zapisuje sam k6: wyniki/<NAZWA>.json.
 """
 from __future__ import annotations
@@ -23,6 +25,7 @@ import urllib.request
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = os.environ.get("APP_URL_HOST", "http://127.0.0.1:8060")
+CENA = {"input": float(os.environ.get("CENA_WEJ", "0.10")), "output": float(os.environ.get("CENA_WYJ", "0.50"))}
 MOCK = os.environ.get("MOCK_URL_HOST", "http://127.0.0.1:8061")
 
 
@@ -55,6 +58,17 @@ def _roznica(a: dict, b: dict) -> dict:
     return out
 
 
+def _kontrakt(nazwa: str) -> dict:
+    """Wskaźniki kontrakt_* z podsumowania k6: ile wysłanych żądań spełniło kontrakt."""
+    try:
+        with open(os.path.join(REPO, "wyniki", f"{nazwa}.json")) as f:
+            m = json.load(f)["metrics"]
+    except (OSError, ValueError, KeyError):
+        return {}
+    return {k: {"spelnia": v["values"]["passes"], "z": v["values"]["passes"] + v["values"]["fails"],
+                "proc": round(100 * v["values"]["rate"], 1)} for k, v in m.items() if k.startswith("kontrakt_")}
+
+
 def main() -> None:
     if "--" not in sys.argv:
         sys.exit(__doc__)
@@ -63,6 +77,7 @@ def main() -> None:
     ap.add_argument("nazwa")
     ap.add_argument("--dopływ-s", dest="doplyw", type=float, default=None, help="czas dopływu ruchu (koniec = t)")
     ap.add_argument("--profil", default=None, help="profil atrapy ustawiany przed testem (POST /admin/profile)")
+    ap.add_argument("--krotko", action="store_true", help="wypisz tylko kontrakt, rachunek i drain")
     ap.add_argument("--drain-max-s", type=float, default=600)
     a = ap.parse_args(sys.argv[1:i])
     k6_args = sys.argv[i + 1:]
@@ -108,9 +123,17 @@ def main() -> None:
     raport = {"nazwa": a.nazwa, "start": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t0)),
               "k6_rc": rc, "k6_czas_s": round(t_k6, 1), "dopływ_s": a.doplyw, "profil": a.profil,
               "atrapa_przyrost": {p: _roznica(mock0.get(p, {}).get("responses", {}), mock1.get(p, {}).get("responses", {}))
-                                  for p in ("a", "b")},
+                             for p in ("a", "b")},
+              "tokeny_rachunek": {k: sum(_roznica(mock0.get(p, {}).get("tokens", {}), mock1.get(p, {}).get("tokens", {})).get(k, 0)
+                                       for p in ("a", "b")) for k in ("input", "output")},
               "app_wyniki_przyrost": _roznica(_wyniki_app(app0), _wyniki_app(app1)),
               "app_proby_http": app1.get("proby_http"), "probki": probki}
+    koszt = sum(n * CENA[k] / 1e6 for k, n in raport["tokeny_rachunek"].items())
+    raport["koszt_usd"] = round(koszt, 5)
+    if kontrakt := (_kontrakt(a.nazwa) if rc == 0 else {}):
+        spelnia = sum(v["spelnia"] for v in kontrakt.values())
+        raport["kontrakt"] = kontrakt
+        raport["koszt_1000_w_kontrakcie_usd"] = round(1000 * koszt / spelnia, 4) if spelnia else None
     if a.doplyw is not None:
         po = [p for p in probki if p["t"] >= a.doplyw]
         if po:
@@ -127,6 +150,9 @@ def main() -> None:
     with open(plik, "w") as f:
         json.dump(raport, f, ensure_ascii=False, indent=1)
     skrot = {k: v for k, v in raport.items() if k != "probki"}
+    if a.krotko:
+        skrot = {k: raport.get(k) for k in ("nazwa", "kontrakt", "koszt_usd", "koszt_1000_w_kontrakcie_usd",
+                                              "drain_po_koncu_doplywu_s")}
     print(json.dumps(skrot, ensure_ascii=False, indent=1))
     print("zapisano", plik)
     sys.exit(rc)

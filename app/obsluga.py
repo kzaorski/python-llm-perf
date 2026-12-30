@@ -84,6 +84,8 @@ async def wykonaj(request: Request | None, z: Zadanie) -> Wynik:
                 czasy["llm"] = time.perf_counter() - t1
                 telemetry.zapisz(telemetry.H_WYWOLANIE, czasy["llm"], klasa=z.klasa, dostawca=dostawca,
                                  wynik=wynik_llm)
+            telemetry.zapisz(telemetry.C_TOKENY, w.tokeny_wej, kind="input", endpoint=z.endpoint)
+            telemetry.zapisz(telemetry.C_TOKENY, w.tokeny_wyj, kind="output", endpoint=z.endpoint)
             if w.ttft_s is not None:
                 czasy["ttft"] = w.ttft_s
                 telemetry.zapisz(telemetry.H_TTFT, w.ttft_s, klasa=z.klasa)

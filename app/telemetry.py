@@ -11,6 +11,8 @@ z których korzystają pozostałe moduły (nazwy w Prometheusie po konwersji OTL
                              timeout_dostawcy / limit_dostawcy                (`app_requests_total`)
 - `llm.http.attempts`        każda próba HTTP do dostawcy (także ponowienia SDK) (`llm_http_attempts_total`)
 - `llm.http.responses`       odpowiedzi dostawcy wg statusu                   (`llm_http_responses_total`)
+- `llm.tokens`               tokeny zakończonych wywołań, atrybuty `kind` (input / output), `endpoint` (`llm_tokens_total`);
+                             tokenów wywołań, które sama anulowała, aplikacja nie widzi — rachunek dostawcy bywa wyższy
 - `llm.waiting` / `llm.inflight` / `llm.oldest_waiting_age` — stan kolejki do LLM per klasa (gauge)
 - `app.event_loop.lag`  [s]  opóźnienie pętli zdarzeń (próbkowane co 100 ms)  (`app_event_loop_lag_seconds_*`)
 - `app.stream.first_chunk` [s] od wejścia żądania do wysłania klientowi PIERWSZEGO fragmentu strumienia
@@ -99,12 +101,12 @@ def _pyroscope(tp: TracerProvider) -> None:
 
 # Instrumenty — tworzone w konfiguruj(); do tego czasu atrapy no-op (import bez skutków ubocznych).
 H_CZEKANIE = H_WYWOLANIE = H_TTFT = H_ZADANIE = H_LAG = H_PIERWSZY = None
-C_ZADANIA = C_PROBY = C_ODPOWIEDZI = C_CACHE = None
+C_ZADANIA = C_PROBY = C_ODPOWIEDZI = C_CACHE = C_TOKENY = None
 H_WSAD = None
 
 
 def _instrumenty() -> None:
-    global H_CZEKANIE, H_WYWOLANIE, H_TTFT, H_ZADANIE, H_LAG, H_PIERWSZY, C_ZADANIA, C_PROBY, C_ODPOWIEDZI, C_CACHE, H_WSAD
+    global H_CZEKANIE, H_WYWOLANIE, H_TTFT, H_ZADANIE, H_LAG, H_PIERWSZY, C_ZADANIA, C_PROBY, C_ODPOWIEDZI, C_CACHE, H_WSAD, C_TOKENY
     H_CZEKANIE = meter.create_histogram("llm.queue.wait", unit="s", description="Czas czekania na slot LLM")
     H_WYWOLANIE = meter.create_histogram("llm.call.duration", unit="s", description="Czas wywołania LLM (obsługa)")
     H_TTFT = meter.create_histogram("llm.ttft", unit="s", description="Czas do pierwszego tokenu")
@@ -116,6 +118,7 @@ def _instrumenty() -> None:
     C_ZADANIA = meter.create_counter("app.requests", description="Żądania wg wyniku")
     C_PROBY = meter.create_counter("llm.http.attempts", description="Próby HTTP do dostawcy (z ponowieniami SDK)")
     C_ODPOWIEDZI = meter.create_counter("llm.http.responses", description="Odpowiedzi dostawcy wg statusu")
+    C_TOKENY = meter.create_counter("llm.tokens", description="Tokeny zakończonych wywołań LLM (wejście / wyjście)")
     C_CACHE = meter.create_counter("app.cache", description="Cache odpowiedzi: hit / miss / czekanie")
 
     def _obs(atrybut):

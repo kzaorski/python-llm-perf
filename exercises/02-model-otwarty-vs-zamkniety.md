@@ -1,6 +1,6 @@
 # Ćwiczenie 2: k6 — model otwarty vs zamknięty (coordinated omission)
 
-> Czas: ~40 min (dwa przebiegi k6 po 60 s + analiza)
+> Czas: ~45 min (trzy przebiegi k6 po 60 s + analiza)
 
 > Blok I. Teoria: `00-teoria.md` „Model otwarty vs zamknięty i coordinated omission”, „Percentyle i ogon”;
 > czytanka `01a-teoria-kolejek-w-praktyce.md`.
@@ -49,9 +49,16 @@ i nie widzi kolejki. Uzupełniasz scenariusz otwarty w `k6/otwarty.js`.
    |---|---|---|---|---|
    | zamknięty, 4 VU bez pauzy | 3.75/s | 1.04 / **1.57 s** | 0 | 0 |
    | otwarty, 4/s | 3.52/s (dopływ 4/s > pojemność ~3.8/s) | 2.99 / **4.41 s** | 3.28 s | 0 |
+   | otwarty, 3/s (niżej) | 2.96/s | 1.03 / **1.58 s** | 0.10 s | 0 |
 
    Zamknięty nie widzi kolejki (czekanie 0 — każdy VU czeka na swoją odpowiedź, więc nigdy nie ma
    więcej niż 4 żądań naraz). Otwarty przy tej samej nominalnej intensywności pokazuje kolejkę na semaforze.
+
+   Do uczciwego porównania brakuje jeszcze jednego przebiegu: `-e WYNIK=ex02-otwarty-3 … -e RATE=3`, czyli **poniżej**
+   pojemności. Tam oba modele się zgadzają — zamknięty nie „zawsze kłamie”, tylko ukrywa dokładnie tę chwilę, w której
+   pojawia się kolejka. A p99 z przebiegu 4/s nie jest własnością systemu: dopływ jest większy niż pojemność, nie ma
+   stanu ustalonego, więc dwa razy dłuższy test pokaże mniej więcej dwa razy większe p99. Powyżej pojemności podawaj
+   tempo wzrostu kolejki, a nie percentyl.
 6. Pułapka „VU = żądania/s”: powtórz model zamknięty z pauzą 1 s:
    ```bash
    docker compose run --rm k6 run -o experimental-prometheus-rw /scripts/zamkniety.js -e VUS=4 -e PAUZA_S=1 -e CZAS=40s

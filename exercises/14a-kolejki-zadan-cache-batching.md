@@ -110,6 +110,32 @@ zawsze, albo ktoś podniesie próg tak, że nie zadzwoni nigdy.
 
 ---
 
+## Co najmniej raz: co się dzieje, gdy worker zginie
+
+**Definicja.** Broker usuwa zadanie z `pending` dopiero wtedy, gdy worker je
+potwierdzi. Zadanie dostarczone workerowi, który zginął, zostaje w `pending`;
+po `idle_timeout` (w taskiq-redis domyślnie 600 s) może je przejąć inny worker.
+Zadanie może więc wykonać się **więcej niż raz** — „dokładnie raz” tu nie
+istnieje.
+
+**Intuicja.** Kurier zabrał paczkę i zniknął. Po umówionym czasie sklep wysyła
+drugą — a czasem dochodzą obie.
+
+**Po co to.** Przy zadaniach LLM trwających minuty wartość `idle_timeout` to
+prawdziwa decyzja: krótsza niż najdłuższe zdrowe zadanie → zadanie wykonuje się
+dwa razy równolegle (podwójny koszt); dużo dłuższa → zgubione zadanie czeka
+godzinę. Kolejność jest taka: deadline wewnątrz zadania < `idle_timeout`. A
+skutek musi być powtarzalny: wynik pod kluczem wyprowadzonym ze zgłoszenia, a
+nie „dopisz kolejny list”.
+
+**Częsta pomyłka.** Patrzenie tylko na `lag`. Porzucone zadania zostały już
+dostarczone, więc `lag` = 0 — widać je tylko w `pending` i w wieku najstarszego
+pending. W wersji użytej w kursie (taskiq-redis 1.2.4) worker szuka porzuconych
+zadań dopiero po odebraniu nowego: w spokojnej godzinie mogą czekać dużo dłużej
+niż `idle_timeout` (ćw. 14).
+
+---
+
 ## Prefetch ukrywa kolejkę
 
 **Definicja.** **Prefetch** — worker pobiera z brokera więcej zadań, niż
@@ -165,9 +191,9 @@ pytanie ma mieć tę samą odpowiedź.
 ma), a N równoczesnych żądań o ten sam klucz widzi chybienie i **każde** woła
 LLM: N wywołań zamiast jednego, falą co TTL. **Single-flight** — tylko
 pierwsze żądanie liczy wynik, pozostałe **czekają na jego wynik** (w procesie:
-wspólny `asyncio.Future` per klucz; między procesami: blokada w Redisie
-`SET klucz NX PX czas`, w rozwiązaniu kursu 30 s — dłużej niż deadline
-krótkich).
+wspólny `asyncio.Task` per klucz; między procesami: blokada w Redisie
+`SET klucz właściciel NX PX czas`, w rozwiązaniu kursu 45 s — dłużej niż budżet
+czekania plus deadline krótkich, 5 + 30 s).
 
 **Intuicja.** Na wiadomość „skończyła się kawa” dziesięć osób naraz idzie do
 sklepu. Single-flight: jedna idzie, reszta czeka na nią przy ekspresie.
@@ -176,13 +202,52 @@ sklepu. Single-flight: jedna idzie, reszta czeka na nią przy ekspresie.
 LLM, p99 4.6 s → po single-flight **1** wywołanie (49 „wspólne”), p99 1.32 s.
 W finale stampede wzmacnia się z innymi wadami: przy 4 slotach (za mała pula)
 żądanie liczące wynik dłużej czeka na slot, więc okno „miss” trwa dłużej i
-chybień jest **290** zamiast ~40. Kolejka przed LLM wydłuża stampede — dwie
+chybień jest **~280** zamiast ~40. Kolejka przed LLM wydłuża stampede — dwie
 wady mnożą się zamiast dodawać.
 
-**Częsta pomyłka.** Single-flight bez limitu czasu. Gdy jedyne liczące żądanie
-zawiśnie albo zostanie anulowane, wszyscy czekający wiszą razem z nim —
-blokada musi wygasać, a błąd lidera musi trafić do czekających (albo jeden z
-nich przejmuje liczenie).
+**Częsta pomyłka.** Pierwsze żądanie liczy wynik we własnym handlerze. Gdy jego
+klient się rozłączy, anulowanie zabiera odpowiedź wszystkim, którzy na nią
+czekali. Wspólna praca musi być zadaniem, które nie należy do nikogo i ma własny
+deadline; błąd dostawcy dociera do wszystkich czekających, odejście jednego
+klienta — do nikogo. A blokada musi wygasać, inaczej śmierć procesu zablokuje
+klucz.
+
+---
+
+## Dwa różne cache: odpowiedzi i początki promptów
+
+**Definicja.** Cache z ćw. 15 przechowuje **nasze odpowiedzi**: trafienie
+oznacza brak wywołania. **Prompt caching** u dostawcy przechowuje przetworzony
+**początek promptu** (instrukcje systemowe, dokumenty, przykłady). Wywołanie i
+tak się odbywa, a model i tak generuje nową odpowiedź — tylko powtarzający się
+początek jest czytany taniej i szybciej.
+
+**Intuicja.** Pierwszy to tablica z gotowymi odpowiedziami. Drugi to urzędnik,
+który nie musi dla każdego klienta czytać od nowa tego samego grubego
+regulaminu.
+
+**Po co to.** Odpowiadają na różne pytania i można używać obu:
+
+| | cache odpowiedzi (Redis, nasz) | prompt cache (dostawca) |
+|---|---|---|
+| kiedy pomaga | to samo pytanie jeszcze raz | inne pytanie, ten sam długi początek |
+| co znika | całe wywołanie: slot, RPM, tokeny, koszt | większość kosztu wejścia i część TTFT |
+| co zostaje | świeżość i poprawność to Twój problem | slot, RPM, OTPM, czas generacji |
+| gdzie widać trafienie | `app_cache_total{wynik="hit"}` | `usage.cache_read_input_tokens` |
+
+W API Claude koniec wspólnego początku oznaczasz przez `cache_control`.
+Sprawdzone w dokumentacji (2026-12): zapis kosztuje 1.25 × cena wejścia (TTL
+5 min), odczyt 0.1 × w większości modeli, więc opłaca się już drugie użycie w
+ciągu 5 minut; dla Haiku 5.5 początek musi mieć co najmniej 512 tokenów (dla
+niektórych innych modeli więcej) — krótszy po cichu nie trafia do cache.
+Odczyty z cache nie liczą się do ITPM w większości modeli. Nasze prompty mają
+~130 tokenów, więc w tym kursie prompt caching nic by nie zmienił — sprawdź
+własne.
+
+**Częsta pomyłka.** Data, numer klienta albo losowy identyfikator na
+**początku** promptu: początek jest inny w każdym żądaniu i trafień nie ma. To,
+co stałe, idzie na początek, to, co zmienne — na koniec; potem patrz na
+`cache_read_input_tokens` — zero znaczy, że cache nie działa.
 
 ---
 
@@ -209,7 +274,7 @@ przystanków), a gdy się zepsuje, utyka cały.
 
 **Po co to.** Batching zmniejsza liczbę **żądań** do dostawcy (limit RPM,
 narzut per wywołanie), ale nie zmniejsza liczby **tokenów** do przetworzenia
-(ITPM/OTPM) — i wydłuża czas pojedynczego wywołania. Ćw. 16, okno 2 s i wsad
+(ITPM/OTPM) — i wydłuża czas pojedynczego wywołania. Ćw. 16b, okno 2 s i wsad
 do 100 (szkielet):
 - pojedyncza prośba przy małym ruchu: **2.78 s** (czeka całe okno);
 - 30 próśb/s: 30 × 2 s ≈ **60** próśb we wsadzie, 5 wywołań, p99 4.5 s.
@@ -231,9 +296,9 @@ konsumowany równiej.
 
 ```
             ┌─ cache (TTL, klucz) ── hit ──► odpowiedź bez LLM: λ_dostawca = (1−h)·λ        [ćw. 15]
- żądanie ───┤    miss ──► single-flight (Future w procesie + SET NX PX między procesami)
+ żądanie ───┤    miss ──► single-flight (wspólne zadanie w procesie + SET NX PX między procesami)
             │              (bez niego: N chybień → N wywołań; dłuższe czekanie na slot = większy stampede)
-            ├─ batching: okno ∧ rozmiar → wsad ≈ min(λ·okno, max); +≤ okno latencji;            [ćw. 16]
+            ├─ batching: okno ∧ rozmiar → wsad ≈ min(λ·okno, max); +≤ okno latencji;            [ćw. 16b]
             │              mniej żądań (RPM), tyle samo tokenów (ITPM/OTPM), 429 = cały wsad
             └─ kolejka zadań (taskiq + Redis Streams) → worker: L = workers × max-async-tasks   [ćw. 14]
                    metryki: lag (prawdziwa kolejka) · pending (≈ współbieżność) · wiek najstarszego (SLO)

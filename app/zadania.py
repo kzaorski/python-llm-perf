@@ -26,8 +26,12 @@ STRUMIEN = "llmperf:zadania"
 GRUPA = "llmperf-worker"
 PREFETCH = int(os.environ.get("ZADANIA_PREFETCH", "100"))   # W15: domyślne xread_count taskiq-redis
 
+# Dostarczone, ale niepotwierdzone przez tyle sekund → zadanie dostaje inny worker (właściciela uznajemy za martwego). Musi być
+# dłuższe niż najdłuższe zadanie, inaczej zdrowe długie zadanie wykona się dwa razy.
+BEZCZYNNOSC_S = float(os.environ.get("ZADANIA_IDLE_S", "600"))
+
 broker = RedisStreamBroker(config.REDIS_URL, queue_name=STRUMIEN, consumer_group_name=GRUPA,
-                           xread_count=PREFETCH).with_result_backend(
+                           xread_count=PREFETCH, idle_timeout=int(BEZCZYNNOSC_S * 1000)).with_result_backend(
     RedisAsyncResultBackend(config.REDIS_URL, result_ex_time=3600))
 
 _C_WYKONANE = _H_CZAS = _H_CZEKANIE = None

@@ -5,7 +5,7 @@
 #   ./smoke.sh szybki     # tylko check.py --all na stanie końcowym (bez k6; ćw. 02/03 użyją starych wyników)
 #
 # Wymaga: `docker compose up -d --wait` (stos llmperf), .venv z requirements.txt, wolnych portów 8060/8062/8063
-# (zatrzymaj własną aplikację, gunicorna, worker i eksporter metryk kolejki). Czas: ~7 min (szybki: ~4 min).
+# (zatrzymaj własną aplikację, gunicorna, worker i eksporter metryk kolejki). Czas: ~9.5 min (szybki: ~7 min).
 # Na koniec zatrzymuje wszystko, co uruchomił, i resetuje atrapę.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -44,6 +44,11 @@ for port in 8060 8062 8063; do
 done
 curl -fsS 127.0.0.1:8061/health >/dev/null || { echo "atrapa LLM nie działa — docker compose up -d --wait"; exit 2; }
 curl -fsS -u admin:admin 127.0.0.1:3060/api/health >/dev/null || { echo "Grafana/LGTM nie działa"; exit 2; }
+
+[ -f data/zgloszenia.jsonl ] || { echo "brak data/zgloszenia.jsonl — python scripts/generuj_zgloszenia.py"; exit 2; }
+
+echo "== zamrożony szkielet, incydenty i rozwiązania bez sieci"
+$PY scripts/selftest.py
 
 czekaj_na() {  # url
   for _ in $(seq 1 100); do curl -fsS "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done
@@ -84,4 +89,5 @@ PIDS+=("$!")
 czekaj_na http://127.0.0.1:8062/health
 czekaj_na http://127.0.0.1:8063/metrics
 sleep 3
-$PY check.py --all
+[ -f wyniki/ex17-porownanie.json ] || $PY scripts/porownaj_z_claude.py --tylko-atrapa -n 3 >/dev/null
+$PY check.py --all 16b

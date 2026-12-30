@@ -21,9 +21,9 @@ strumień jest buforowany, i naprawiasz je. Przy okazji: dlaczego k6 tego nie wi
   `StreamingResponse` wysyła nagłówki od razu, więc k6 pokazuje kilka ms niezależnie od buforowania.
   Mierz pierwszy fragment: metryka aplikacji `app_stream_first_chunk_seconds` albo klient, który czyta
   strumień (`scripts/strumien_ttft.py`).
-- **Rozłączenie w trakcie strumienia** — Starlette (ASGI ≥ 2.4) nie przerwie generatora, gdy klient
-  zniknie; trzeba co jakiś czas sprawdzić `request.is_disconnected()`, inaczej generacja trwa do końca
-  (jak w ćw. 10).
+- **Rozłączenie w trakcie strumienia** — z uvicornem 0.54 Starlette anuluje generator, gdy klient zniknie;
+  z serwerem zgłaszającym ASGI ≥ 2.4 już nie i generacja trwa do końca (jak w ćw. 10). Co jakiś czas sprawdzaj
+  `request.is_disconnected()` i nie uzależniaj się od serwera.
 
 ## Kroki
 1. Stan po ćw. 12, aplikacja na 8060. Zobacz strumień „gołym okiem” (`-N` wyłącza bufor curla):

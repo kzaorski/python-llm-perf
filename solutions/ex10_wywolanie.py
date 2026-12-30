@@ -30,6 +30,8 @@ async def _czekaj_na_rozlaczenie(request: Request) -> None:
 
 async def z_deadlinem(request: Request | None, klasa: str, fn: Callable[[], Awaitable]):
     deadline = DEADLINE_S[klasa]
+    if request is not None and await request.is_disconnected():
+        raise Anulowane()      # rozłączony w trakcie czekania na slot — nie zaczynaj generacji dla nikogo
     praca = asyncio.ensure_future(fn())
     straz = asyncio.ensure_future(_czekaj_na_rozlaczenie(request)) if request is not None else None
     try:

@@ -21,7 +21,7 @@ wolną moc. Naprawiasz handler tak, by nie zajmował wątku na czas czekania na 
   40 × t, potem 20 × 2t. Takie wielomodalne rozkłady są podpisem stałej puli. (→ `00-teoria.md`
   „Percentyle i ogon”)
 - **`async def` + klient async** — na czas czekania na LLM korutyna oddaje pętlę i nie trzyma żadnego
-  wątku. Limit współbieżności ustalasz wtedy świadomie (semafor slotów), a nie przypadkiem (40).
+  wątku. Przypadkowy limit 40 znika — musi go zastąpić świadomy (sloty, ćw. 12).
 
 ## Kroki
 1. Stan po ćw. 4, aplikacja na 8060.
@@ -45,7 +45,9 @@ wolną moc. Naprawiasz handler tak, by nie zajmował wątku na czas czekania na 
    i ~4.3 s (pierwsza zaraz po starcie: 2.85 / 5.01 s).
 5. Otwórz **`app/szablony.py`** (`TODO ćw. 05`). Zamień handler na `async def` i wywołanie na
    asynchronicznego klienta aplikacji: `await klient.zapytaj(Zadanie(...))` z `app/llm/klient.py`.
-   Renderowanie szablonu jest szybkie (mikrosekundy CPU) — może zostać w pętli.
+   Renderowanie szablonu jest szybkie (mikrosekundy CPU) — może zostać w pętli. Zauważ, czego ta
+   wersja **nie** ma: pismo nadal omija semafor slotów, więc teraz nic nie ogranicza jego współbieżności. Te boczne
+   drzwi zamkniesz w ćw. 12.
 6. Restart i powtórka kroku 3. U mnie: jedna fala, 60 × 2.14–2.28 s (p99 2.28 s; przed: 2.2 / 4.35 s).
 7. `python check.py ex05`
 

@@ -62,7 +62,7 @@ async def odpowiedz_strumieniem(n: int, request: Request):
                     if n_fragm == 1:
                         pierwszy_fragment(czasy, t0)
                     yield sse("delta", {"tekst": tekst})
-                    # Starlette (ASGI ≥ 2.4) nie przerwie generatora po rozłączeniu sama — sprawdzamy
+                    # przy serwerze zgłaszającym ASGI ≥ 2.4 Starlette nie zatrzyma generatora po rozłączeniu — sprawdzamy
                     if n_fragm % 20 == 0 and await request.is_disconnected():
                         wynik = "anulowane"
                         return

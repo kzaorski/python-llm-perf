@@ -6,3 +6,4 @@
   `MAX_CZEKAJACYCH[klasa]` (64/8); `max_czekania(klasa)` → 5 s / 20 s (limiter rzuca `Odrzucone` po przekroczeniu).
 - Obserwuj: `max by (klasa) (llm_waiting)`, `max by (klasa) (llm_oldest_waiting_age_seconds)`,
   `sum by (klasa, wynik) (increase(app_requests_total[5m]))`; po przebiegu `wyniki/*-przebieg.json`.
+- Boczne wejście: `app/szablony.py` woła `klient.complete` bezpośrednio → `obsluga.wykonaj(request, ZadanieLLM(...))`.

@@ -13,9 +13,14 @@ naszej stronie. Zobaczysz też, czego limiter NIE naprawi: przepustowości.
 
 ## Teoria w pigułce
 - **Limity dostawcy LLM** — kubełki żetonów uzupełniane ciągle: RPM (żądania/min), ITPM (tokeny
-  wejścia/min), OTPM (tokeny wyjścia/min; dostawca rezerwuje `max_tokens` na starcie wywołania). Przekroczenie
-  któregokolwiek → `429 rate_limit_error` + `retry-after`. Pułapka: przy krótkich promptach i dużym
-  `max_tokens` wąskim gardłem jest OTPM, nie RPM.
+  wejścia/min), OTPM (tokeny wyjścia/min). Przekroczenie
+  któregokolwiek → `429 rate_limit_error` + `retry-after`. Pułapka: przy krótkich promptach i długich
+  odpowiedziach wąskim gardłem jest OTPM, nie RPM.
+- **Gdzie atrapa upraszcza** — rezerwuje z OTPM całe `max_tokens` na starcie wywołania. Prawdziwe API Claude liczy
+  tylko tokeny faktycznie wygenerowane, w miarę ich powstawania; wyższe `max_tokens` nic tam nie kosztuje. Na produkcji
+  nie obniżaj więc `max_tokens` „dla przepustowości”. Dwie kolejne różnice: tokeny odczytane z prompt cache nie liczą
+  się do ITPM (dla większości modeli), a **limit przyrostu** (ramp limit) potrafi zwrócić 429 po gwałtownym skoku ruchu,
+  choć w RPM/ITPM/OTPM jest jeszcze miejsce (`error.details.error_code` = `ramp_limit_exceeded`).
 - **Nagłówki** — każda odpowiedź niesie `anthropic-ratelimit-{requests,input-tokens,output-tokens}-{limit,remaining,reset}`.
   Po co: klient zna limit i stan kubełka, zanim dostanie 429. Pułapka: odpowiedź bez strumienia niesie
   nagłówki dopiero po całej generacji — nie czekaj na nie, zanim wyślesz pierwsze żądanie.
@@ -35,7 +40,7 @@ naszej stronie. Zobaczysz też, czego limiter NIE naprawi: przepustowości.
      127.0.0.1:8061/v1/messages | grep -i ratelimit
    ```
    U mnie: `requests-limit: 120`, `input-tokens-limit: 60000`, `output-tokens-limit: 12000`, po jednym
-   wywołaniu `output-tokens-remaining: 11800` (zarezerwowane `max_tokens` = 200), plus `*-reset`.
+   wywołaniu `output-tokens-remaining: 11800` (atrapa zarezerwowała `max_tokens` = 200), plus `*-reset`.
 2. **Rachunek i hipoteza.** Streszczenie ma `max_tokens=200`. Ile streszczeń/min przepuści limit tokenów
    wyjścia? A RPM? Co się stanie przy ruchu 3/s przez 60 s (180 żądań)? Ile 429 zobaczy atrapa, ile błędów klient?
 3. Ruch:
@@ -51,7 +56,7 @@ naszej stronie. Zobaczysz też, czego limiter NIE naprawi: przepustowości.
    ```
    Klient dostał mniej błędów niż atrapa 429 — dlaczego? (Podpowiedź: kto ponawia, ćw. 9.)
 5. Otwórz **`app/llm/limiter.py`**: `tempo()` i `aktualizuj_z_naglowkow()` (`TODO ćw. 08`). Dopisz:
-   - dwa kubełki: żądania/min i tokeny wyjścia/min (rezerwujesz `max_tokens`), uzupełniane ciągle,
+   - dwa kubełki: żądania/min i tokeny wyjścia/min (rezerwujesz `max_tokens` — ostrożny szacunek, patrz pytanie 1), uzupełniane ciągle,
    - `aktualizuj_z_naglowkow()`: z `*-limit` i `*-remaining` ustawiasz limit i korygujesz poziom w dół;
      przy `status == 429` wstrzymujesz wszystkich do `retry-after`,
    - `tempo()`: czekasz (FIFO, `asyncio.Lock`), aż oba kubełki mają żetony i minęła pauza; dopóki nie
@@ -73,7 +78,8 @@ naszej stronie. Zobaczysz też, czego limiter NIE naprawi: przepustowości.
 - [ ] `python check.py ex08` przechodzi.
 
 ## Pytania kontrolne
-1. Dlaczego limiter rezerwuje `max_tokens`, a nie faktyczną liczbę tokenów odpowiedzi?
+1. Limiter rezerwuje `max_tokens` przed wywołaniem. Prawdziwe API liczy tylko tokeny wygenerowane. Ile kosztuje Cię ta
+   ostrożna rezerwacja, gdy odpowiedzi zużywają średnio 20% `max_tokens`, i jak oddać różnicę do kubełka?
 2. Dwa procesy aplikacji, każdy ze swoim kubełkiem. Co się stanie i jak pomagają nagłówki `*-remaining`?
 3. Po co wstrzymywać WSZYSTKICH po pierwszym 429, a nie tylko to jedno żądanie?
 

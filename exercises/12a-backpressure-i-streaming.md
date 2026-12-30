@@ -131,7 +131,10 @@ o której odjeżdża Twój pociąg, odeśle Cię od razu.
 wywołania (ćw. 10: krótkie 30 s, długie 330 s, `asyncio.timeout`) to dwie
 części tego samego budżetu żądania. Bez nich żądanie potrafi czekać minutami
 w kolejce, a potem i tak zająć slot u dostawcy na kolejne minuty — dla
-klienta, który dawno się rozłączył.
+klienta, który dawno się rozłączył. Gdy jedno żądanie składa się z kilku wywołań,
+suma ich osobnych limitów nie jest limitem: trzy wywołania × 30 s = do 90 s, choć każde „mieści się
+w swoim deadlinie”. Ćw. 16 to mierzy i zastępuje trzy limity jednym punktem w czasie (8 s), który dziedziczy
+każdy krok.
 
 **Częsta pomyłka.** Wspólny deadline dla wszystkich klas. 150 s „ratuje”
 krótkie, ale zabija każdą analizę trwającą 200 s (test z budowy kursu: 7 / 7
@@ -150,10 +153,12 @@ od razu. Serwer dowiaduje się o rozłączeniu przez ASGI (zdarzenie
 `http.disconnect`, w Starlette `await request.is_disconnected()`).
 
 Dwie pułapki zmierzone przy budowie kursu:
-- **Starlette 1.10 przy ASGI spec ≥ 2.4 nie nasłuchuje rozłączenia w
-  `StreamingResponse`** — aplikacja musi sama sprawdzać
-  `request.is_disconnected()` (w kursie: strażnik co 0.5 s obok wywołania LLM,
-  sprawdzanie co kilka fragmentów w strumieniu);
+- **kto nasłuchuje rozłączenia, zależy od serwera** — w zwykłym handlerze nikt: aplikacja
+  musi sama sprawdzać `request.is_disconnected()` (w kursie: strażnik co 0.5 s obok wywołania
+  LLM). W `StreamingResponse` Starlette 1.10 nasłuchuje tylko wtedy, gdy serwer zgłasza ASGI
+  poniżej 2.4. uvicorn 0.54 zgłasza 2.3, więc tutaj generator jest anulowany; przy serwerze
+  zgłaszającym ≥ 2.4 nie jest — stąd dodatkowe sprawdzanie co kilka fragmentów: nie opieraj się
+  na szczególe, który zmienia się razem z serwerem;
 - **`@app.middleware("http")` (BaseHTTPMiddleware) psuje
   `request.is_disconnected()`** w handlerach — z nim anulowanie nie działało
   wcale (6 / 6 generacji dokończonych „do nikogo”). Middleware aplikacji kursu
@@ -171,8 +176,8 @@ porzuconym żądaniu. Ćw. 10: 6 analiz po 150 s generacji, klient rezygnuje po
 - z anulowaniem: sloty wolne po **0.7 s**, 6 generacji anulowanych.
 
 W finale (4 wady naraz) brak anulowania widać jako `mock_llm_cancelled_total` =
-0 przy porzucających klientach i drain **125 s** po końcu ruchu (z anulowaniem:
-24 anulowane, drain 32 s).
+0 przy porzucających klientach i drain **126 s** po końcu ruchu (z anulowaniem:
+24 anulowane, drain 31 s).
 
 **Częsta pomyłka.** „Klient się rozłączył, więc serwer przestał pracować”.
 Domyślnie nie: korutyna dalej czeka na dostawcę, a dostawca dalej generuje.
@@ -234,8 +239,8 @@ późno — każdy mierzy co innego.
 **Po co to.** Ćw. 13: 20 strumieni po 5 naraz — z buforowaniem pierwszy
 fragment u klienta p50 **2.19 s = 100%** całości, po naprawie (`yield` każdego
 fragmentu) **0.55 s = 19%** całości (2.89 s). W finale: pierwszy fragment do
-klienta p50 **8.07 s** przy TTFT dostawcy 0.63 s — różnica to jednoznaczny
-sygnał buforowania (bez wady: 0.48 s vs 0.48 s).
+klienta p50 **7.8 s** przy TTFT dostawcy 0.47 s — z czego czekanie na slot to
+najwyżej 5 s, reszta to buforowanie (bez wad: 0.46 s vs 0.46 s).
 
 **Częsta pomyłka.** Zaufanie metryce czasu z generatora ruchu. W k6
 `http_req_waiting` przy SSE to czas **do nagłówków** — a `StreamingResponse`

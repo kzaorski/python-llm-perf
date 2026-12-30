@@ -1,5 +1,5 @@
 # Ćw. 16 — podpowiedź 1 (kierunek)
 
-Zmierz dwa końce: jedna prośba, gdy nikt inny nie pyta (ile czeka na okno?), i 30 naraz (jak duże są wsady?).
-Okno to czas, który dokładasz każdemu przy małym ruchu; rozmiar to granica, ile zgłoszeń niesie jedno
-wywołanie. Oba parametry są w `app/wsad.py` i nie wymagają nowego kodu.
+Dwa pytania. Który krok naprawdę potrzebuje wyniku innego — a który tylko stoi za nim w kodzie? I: kto w tym kodzie wie, ile
+czasu zostało klientowi? Każdy krok zna własny limit; wspólnego nie zna nikt.
+Potem zapytaj o każdy krok: co robimy, gdy nie zdąży — czy odpowiedź może powstać bez niego?

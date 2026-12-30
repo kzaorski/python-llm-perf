@@ -3,7 +3,8 @@
 Ćw. 01 — ✅ czas czekania na slot w trace (span llm.queue_wait, atrybut llm.queue.wait_ms) i w metrykach.
 Ćw. 06 — ✅ rozmiar puli z prawa Little'a (W3: było 4).
 Ćw. 08 — ✅ limiter tempa z nagłówków anthropic-ratelimit-* i retry-after (W4).
-Ćw. 12 — ✅ osobne pule dla klas krótkich i długich (W18).
+Ćw. 12 — ✅ osobne pule dla klas krótkich i długich (W18) — i osobne kolejki w limiterze tempa;
+         jeden budżet czekania obejmuje OBA etapy (semafor i limiter).
 
 `slot()` jest używany przez app/obsluga.py:
     async with limiter.slot(klasa, max_tokens, max_czekania):
@@ -40,28 +41,33 @@ def semafor(klasa: str) -> asyncio.Semaphore:
 
 @asynccontextmanager
 async def slot(klasa: str, max_tokens: int, max_czekania: float | None = None):
-    """Zajmuje slot LLM dla klasy; `max_czekania` (s) — po tym czasie Odrzucone (ćw. 12)."""
+    """Zajmuje slot LLM dla klasy; `max_czekania` (s) — po tym czasie Odrzucone (ćw. 12).
+
+    Budżet obejmuje całe czekanie: na semafor ORAZ na limiter dostawcy. Gdyby obejmował tylko semafor,
+    żądanie z wolnym slotem mogłoby jeszcze minutami czekać na tokeny, choć obiecaliśmy mu szybkie 503.
+    """
     st = stan.STAN[klasa]
     sem = semafor(klasa)
     tok = st.zacznij_czekac()
     t0 = time.perf_counter()
     t0_ns = time.time_ns()
+    t_slot = None
     try:
-        if max_czekania is None:
+        async with asyncio.timeout(max_czekania):          # None = bez limitu
             await sem.acquire()
-        else:
+            t_slot = time.perf_counter()
             try:
-                await asyncio.wait_for(sem.acquire(), max_czekania)
-            except TimeoutError:
-                raise Odrzucone("czekanie_na_slot", retry_after=max_czekania) from None
-        try:
-            await tempo(klasa, max_tokens)
-        except BaseException:
-            sem.release()
-            raise
+                await tempo(klasa, max_tokens)
+            except BaseException:
+                sem.release()
+                raise
+    except TimeoutError:
+        # powód mówi, co naprawiać: za mało slotów czy wyczerpany limit dostawcy
+        raise Odrzucone("czekanie_na_slot" if t_slot is None else "czekanie_na_limit", retry_after=max_czekania) from None
     finally:
         st.przestan_czekac(tok)
     czekanie = time.perf_counter() - t0
+    trace.get_current_span().set_attribute("llm.queue.limiter_ms", round((time.perf_counter() - t_slot) * 1000, 1))
     # ćw. 01: czas czekania widoczny w trace i w metrykach.
     # Span czekania tworzymy BEZ aktywowania (start_span, nie start_as_current_span): jest rodzeństwem
     # spanu `llm.call`, a nie jego rodzicem — inaczej wywołanie wyglądałoby na część czekania.
@@ -118,9 +124,13 @@ class Kubelek:
 
 
 _ZADANIA = Kubelek()        # żądania / min (RPM)
-_TOKENY_WYJ = Kubelek()     # tokeny wyjścia / min (OTPM) — dostawca rezerwuje max_tokens na starcie
-_pauza_do = 0.0             # po 429: wszyscy czekają do retry-after
-_kolejnosc = asyncio.Lock()  # FIFO: kto pierwszy czekał, ten pierwszy dostaje token
+_TOKENY_WYJ = Kubelek()   # tokeny wyjścia / min (OTPM) — dostawca rezerwuje max_tokens na starcie
+_pauza_do = 0.0         # po 429: wszyscy czekają do retry-after
+# FIFO w obrębie klasy. Jedna kolejka dla wszystkich to znów head-of-line blocking (W18), tylko piętro niżej: długie
+# wywołanie czekające na 4000 tokenów wstrzymałoby krótkie, które potrzebuje 200 i mogłoby ruszyć od razu.
+# Cena: przy stałym strumieniu krótkich długie mogą nie uzbierać swoich tokenów — dostają 503 po swoim
+# budżecie czekania (widoczna decyzja), a ich miejsce jest w kolejce zadań (ćw. 14).
+_kolejnosc = {"krotkie": asyncio.Lock(), "dlugie": asyncio.Lock()}
 
 
 async def tempo(klasa: str, max_tokens: int) -> None:
@@ -130,7 +140,7 @@ async def tempo(klasa: str, max_tokens: int) -> None:
     i tak trzyma pula slotów). Nie czekamy na „sondę": odpowiedź bez strumienia niesie nagłówki dopiero
     po całej generacji, więc czekanie na nią zatrzymałoby start każdego procesu (zmierzone: +2.1 s).
     """
-    async with _kolejnosc:
+    async with _kolejnosc[klasa]:
         while True:
             czekaj = max(_pauza_do - time.monotonic(), _ZADANIA.czas_do(1), _TOKENY_WYJ.czas_do(max_tokens))
             if czekaj <= 0:

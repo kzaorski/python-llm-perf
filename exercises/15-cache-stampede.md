@@ -16,9 +16,13 @@ za każdym razem, gdy klucz wygaśnie. Mierzysz stampede liczbą wywołań LLM i
   równoczesnych żądań widzi „miss” i samo woła LLM. Przy wywołaniu trwającym sekundę i 5 pytaniach/s okno
   chybień ma szerokość czasu wywołania — a im dłużej czeka się na slot, tym szersze okno (finał, ćw. 18).
 - **Single-flight** — jedno wywołanie na klucz, pozostali czekają na jego wynik. W procesie: słownik
-  klucz → `asyncio.Future`; między procesami (kilka workerów gunicorna): blokada `SET klucz:blokada NX PX`
-  w Redisie, reszta odpytuje cache. Pułapka: blokada bez czasu wygaśnięcia albo `Future` bez obsługi wyjątku —
-  padnięcie „właściciela” zawiesza wszystkich czekających.
+  klucz → `asyncio.Task`; między procesami (kilka workerów gunicorna): blokada
+  `SET klucz:blokada <właściciel> NX PX` w Redisie, reszta odpytuje cache.
+- **Wspólna praca nie należy do nikogo** — pułapka: pierwsze żądanie liczy „za wszystkich” we własnym handlerze. Gdy jego
+  klient się rozłączy, anulowanie z ćw. 10 zabija pracę 49 pozostałych. Dlatego obliczenie jest osobnym zadaniem (task),
+  a każdy klient (także pierwszy) tylko na nie czeka.
+- **Blokada ma właściciela** — musi wygasać (śmierć właściciela nie może zablokować klucza na zawsze), a zwolnić ją może
+  tylko ten, kto ją trzyma: po wygaśnięciu może ją już mieć ktoś inny.
 
 ## Kroki
 1. Stan po ćw. 14, aplikacja na 8060. Jedno pytanie dwa razy:
@@ -41,24 +45,37 @@ za każdym razem, gdy klucz wygaśnie. Mierzysz stampede liczbą wywołań LLM i
    LLM**, 50 × 200 dla klientów; `app_cache_total{wynik="miss"}` = 50.
 4. W Tempo znajdź kilka śladów `GET /faq` z tego samego momentu: każdy ma własny `llm.call`?
 5. **Single-flight (W10).** W **`app/cache.py`** (`TODO ćw. 15`) w `pobierz_albo_policz()`:
-   - po chybieniu sprawdź słownik `_w_toku[k]`; jeśli jest — `await asyncio.shield(fut)` i zwróć `"wspolne"`;
-   - w przeciwnym razie utwórz `Future`, wstaw do słownika, zdobądź blokadę `r.set(k + ":blokada", "1", nx=True,
-     px=…)`, policz, zapisz, ustaw wynik `Future` (albo wyjątek), w `finally` usuń wpis i blokadę;
-   - kto nie zdobył blokady (inny proces liczy) — odpytuje cache co ~50 ms.
+   - po chybieniu sprawdź słownik `_w_toku[k]`; jeśli nie ma tam zadania, utwórz je (`asyncio.create_task`) i zapisz;
+     wpis usuń, gdy zadanie się skończy (`add_done_callback`);
+   - każdy klient czeka przez `await asyncio.shield(task)` — `shield`, żeby odejście nie anulowało wspólnej pracy;
+   - wewnątrz zadania: blokada `r.set(k + ":blokada", właściciel, nx=True, px=…)`, drugie spojrzenie do cache (ktoś mógł
+     skończyć w międzyczasie), policz, zapisz, zwolnij blokadę, jeśli nadal jest nasza;
+   - wewnątrz zadania wołaj `obsluga.wykonaj(None, …)`: strażnik rozłączenia pilnuje jednego klienta, a ta praca ma ich wielu;
+   - kto nie zdobył blokady (inny proces liczy), odpytuje cache co ~50 ms, a gdy blokada zniknie bez wartości,
+     próbuje ją przejąć.
 6. Restart, powtórka kroku 3 z nowym `Q`. U mnie: 50 × 200, **1 wywołanie LLM**; `app_cache_total`:
    `miss` 1, `wspolne` 49.
 
    U mnie: **50 wywołań LLM** (p99 4.6 s) → **1 wywołanie** (49 „wspólne”), p99 1.32 s.
+   Potem trudniejszy przypadek: pierwszy klient rezygnuje po 1 s, pozostali czekają dalej.
+   ```bash
+   Q="czy-grad-jest-objety-ochrona-$RANDOM"
+   curl -s -m 1 -H 'x-mock-ttft-ms: 3000' "127.0.0.1:8060/faq?q=$Q" >/dev/null & sleep 0.3
+   seq 20 | xargs -P 20 -I{} curl -s -o /dev/null -w '%{http_code}\n' -H 'x-mock-ttft-ms: 3000' "127.0.0.1:8060/faq?q=$Q" | sort | uniq -c
+   ```
+   Oczekiwane: 20 × 200 i jedno zakończone wywołanie LLM.
+
 7. `python check.py ex15`
 
 ## Kryteria „done”
 - [ ] 50 równoczesnych identycznych pytań → 1 wywołanie LLM; `app_cache_total{wynik="wspolne"}` rośnie.
 - [ ] Błąd wywołania „właściciela” nie zawiesza czekających (dostają ten sam błąd, nie czekają w nieskończoność).
+- [ ] Odejście pierwszego klienta nie szkodzi pozostałym: dostają odpowiedź, nadal z jednego wywołania.
 - [ ] `python check.py ex15` przechodzi.
 
 ## Pytania kontrolne
 1. Po naprawie p99 spadło z 4.6 s do 1.32 s, choć liczba klientów ta sama. Skąd zysk po stronie latencji?
-2. Dlaczego sam słownik `Future` nie wystarczy przy gunicornie z dwoma procesami (ćw. 07)?
+2. Dlaczego sam słownik zadań nie wystarczy przy gunicornie z dwoma procesami (ćw. 07)?
 3. Jak zachowa się single-flight, gdy wywołanie „właściciela” trwa dłużej niż TTL blokady w Redisie?
 
 Odpowiedzi: `solutions/pytania_odpowiedzi.md`.

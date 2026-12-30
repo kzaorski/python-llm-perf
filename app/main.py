@@ -12,7 +12,8 @@ Endpointy (klasa żądania w nawiasie; krótkie = sekundy, długie = 60–300 s)
   POST /claims/{n}/summary/async    streszczenie przez kolejkę zadań → {"zadanie": id} — ćw. 14 (app/zadania.py)
   GET  /jobs/{id}                   stan/wynik zadania z kolejki
   GET  /faq?q=…                     odpowiedź na częste pytanie, cache Redis       — ćw. 15 (app/cache.py)
-  POST /claims/{n}/priority         priorytet zgłoszenia, wsadowo                  — ćw. 16 (app/wsad.py)
+  POST /claims/{n}/case             gotowa odpowiedź: 3 wywołania LLM, jeden budżet — ćw. 16 (app/sprawa.py)
+  POST /claims/{n}/priority         priorytet zgłoszenia, wsadowo                  — ćw. 16b, opcjonalne (app/wsad.py)
   GET  /health, GET /diag, GET /diag/ping
 
 Nagłówki x-mock-ttft-ms / x-mock-total-s / x-mock-output-tokens z żądania trafiają do atrapy LLM
@@ -38,7 +39,7 @@ telemetry.konfiguruj()
 
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor  # noqa: E402
 
-from . import cache, dane, klasyfikacja, obsluga, stan, strumien, szablony, wsad, zadania  # noqa: E402
+from . import cache, dane, klasyfikacja, obsluga, sprawa, stan, strumien, szablony, wsad, zadania  # noqa: E402
 from .bledy import Anulowane, NiezaimplementowaneTODO, Odrzucone, Przeterminowane  # noqa: E402
 from .llm import Zadanie, klient  # noqa: E402
 
@@ -59,7 +60,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="claims-assistant (python-llm-perf)", version="1.0", lifespan=lifespan)
-for r in (klasyfikacja.router, szablony.router, strumien.router, cache.router, wsad.router):
+for r in (klasyfikacja.router, szablony.router, strumien.router, cache.router, wsad.router, sprawa.router):
     app.include_router(r)
 
 
